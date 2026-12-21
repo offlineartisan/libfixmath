@@ -1,0 +1,763 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved `#![total]` mechanized scalar baseline kernels for `PetteriAimonen/libfixmath`
+//! (Regime A `0 LSB` Q16.16 fixed-point math and radix-2 FFT).
+
+const FIX16_MAXIMUM: i32 = 0x7FFF_FFFF_i32;
+const FIX16_MINIMUM: i32 = -2147483647_i32 - 1_i32;
+const FIX16_OVERFLOW: i32 = -2147483647_i32 - 1_i32;
+const FIX16_PI: i32 = 205_887_i32;
+const FIX16_E: i32 = 178_145_i32;
+const FIX16_ONE: i32 = 65_536_i32;
+const PI_DIV_4: i32 = 0x0000_C90F_i32;
+const THREE_PI_DIV_4: i32 = 0x0002_5B2F_i32;
+
+/// Proved Q16.16 saturating addition matching exact `ℤ` clamping.
+#[inline(always)]
+pub fn fix16_sadd_scalar(a: i32, b: i32) -> i32
+    ensures { result ≡ specs.sadd_q16 a b }
+{
+    let sum: i64 = (a as i64) + (b as i64);
+    if sum > 2_147_483_647_i64 {
+        FIX16_MAXIMUM
+    } else if sum < -2_147_483_648_i64 {
+        FIX16_MINIMUM
+    } else {
+        sum as i32
+    }
+}
+
+/// Proved Q16.16 saturating subtraction matching exact `ℤ` clamping.
+#[inline(always)]
+pub fn fix16_ssub_scalar(a: i32, b: i32) -> i32
+    ensures { result ≡ specs.ssub_q16 a b }
+{
+    let diff: i64 = (a as i64) - (b as i64);
+    if diff > 2_147_483_647_i64 {
+        FIX16_MAXIMUM
+    } else if diff < -2_147_483_648_i64 {
+        FIX16_MINIMUM
+    } else {
+        diff as i32
+    }
+}
+
+/// Proved Q16.16 16-bit linear interpolation matching exact `ℤ` affine floor-division.
+#[inline(always)]
+pub fn fix16_lerp16_scalar(a: i32, b: i32, fract: u16) -> i32
+    ensures { result ≡ specs.lerp16_q16 a b fract }
+{
+    let w0: i64 = 65_536_i64 - (fract as i64);
+    let w1: i64 = fract as i64;
+    let acc: i64 = (a as i64) * w0 + (b as i64) * w1;
+    (acc >> 16) as i32
+}
+
+#[inline(always)]
+fn fix16_abs_i32(x: i32) -> i32 {
+    if x < 0_i32 {
+        0_i32.wrapping_sub(x)
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
+fn u32_to_i32_bits(x: u32) -> i32 {
+    if x <= 0x7FFF_FFFF_u32 {
+        x as i32
+    } else {
+        ((x - 0x8000_0000_u32) as i32) - 2_147_483_647_i32 - 1_i32
+    }
+}
+
+#[inline(always)]
+fn i32_from_i64_wrap(x: i64) -> i32 {
+    u32_to_i32_bits((x & 0xFFFF_FFFF_i64) as u32)
+}
+
+#[inline(always)]
+pub fn fix16_mul_scalar(a: i32, b: i32) -> i32 {
+    let mut product: i64 = (a as i64) * (b as i64);
+    let upper: u32 = ((product >> 47) & 0xFFFF_FFFF_i64) as u32;
+    if product < 0_i64 {
+        if !upper != 0_u32 {
+            return FIX16_OVERFLOW;
+        }
+        product = product.wrapping_sub(1_i64);
+    } else if upper != 0_u32 {
+        return FIX16_OVERFLOW;
+    }
+    let res: i32 = i32_from_i64_wrap(product >> 16);
+    let rnd: i32 = ((product & 0x8000_i64) >> 15) as i32;
+    res.wrapping_add(rnd)
+}
+
+#[inline(always)]
+pub fn fix16_div_scalar(a: i32, b: i32) -> i32 {
+    if b == 0_i32 {
+        return FIX16_MINIMUM;
+    }
+    let mut remainder: u32 = a.unsigned_abs();
+    let mut divider: u32 = b.unsigned_abs();
+    let mut quotient: i64 = 0_i64;
+    let mut bit_pos: u32 = 17_u32;
+    let mut seed_low: u32 = 0_u32;
+
+    if (divider & 0xFFF0_0000_u32) != 0_u32 {
+        let shifted_div: u32 = (divider >> 17) + 1_u32;
+        let seed: u32 = remainder / shifted_div;
+        quotient = seed as i64;
+        let seed_i32: i32 = u32_to_i32_bits(seed);
+        let tmp: i64 = (divider as i64).wrapping_mul(seed_i32 as i64);
+        seed_low = (tmp & 0x1_FFFF_i64) as u32;
+        let tmp_hi: u32 = ((tmp >> 17) & 0xFFFF_FFFF_i64) as u32;
+        remainder = remainder.wrapping_sub(tmp_hi);
+    }
+
+    while divider >= 16_u32 && (divider & 0xF_u32) == 0_u32 && bit_pos >= 4_u32 {
+        divider >>= 4;
+        bit_pos -= 4_u32;
+    }
+    let sl_sh: u32 = 17_u32 - bit_pos;
+    seed_low >>= sl_sh;
+
+    let mut rem_steps: u32 = bit_pos + 1_u32;
+    while remainder != 0_u32 && rem_steps > 0_u32 {
+        let bp: u32 = rem_steps - 1_u32;
+        let lz: u32 = remainder.leading_zeros();
+        let shift: u32 = if lz > bp { bp } else { lz };
+        remainder <<= shift;
+        let bp2: u32 = bp - shift;
+
+        let div: u32 = remainder / divider;
+        remainder %= divider;
+        let shifted: i64 = (div as i64) << bp2;
+        quotient = quotient.wrapping_add(shifted);
+
+        let ovf_mask: u32 = !(0xFFFF_FFFF_u32 >> bp2);
+        if (div & ovf_mask) != 0_u32 {
+            return FIX16_OVERFLOW;
+        }
+
+        remainder = remainder.wrapping_shl(1);
+        rem_steps = bp2;
+    }
+
+    if (remainder >> 1) < seed_low {
+        quotient = quotient.wrapping_sub(1_i64);
+    }
+
+    quotient = quotient.wrapping_add(1_i64);
+    let mut result: i32 = i32_from_i64_wrap(quotient >> 1);
+    if ((a ^ b) < 0_i32) {
+        if result == FIX16_MINIMUM {
+            return FIX16_OVERFLOW;
+        }
+        result = 0_i32.wrapping_sub(result);
+    }
+    result
+}
+
+#[inline(always)]
+pub fn fix16_sdiv_scalar(a: i32, b: i32) -> i32 {
+    let result = fix16_div_scalar(a, b);
+    if result == FIX16_OVERFLOW {
+        if (a >= 0_i32) == (b >= 0_i32) {
+            FIX16_MAXIMUM
+        } else {
+            FIX16_MINIMUM
+        }
+    } else {
+        result
+    }
+}
+
+#[inline(always)]
+pub fn fix16_sqrt_scalar(in_value: i32) -> i32 {
+    let neg = in_value < 0_i32;
+    let mut num: u32 = in_value.unsigned_abs();
+    let mut result: u32 = 0_u32;
+
+    let mut bit: u32 = if (num & 0xFFF0_0000_u32) != 0_u32 {
+        1_u32 << 30
+    } else {
+        1_u32 << 18
+    };
+
+    while bit > num {
+        bit >>= 2;
+    }
+
+    let mut bit0: u32 = bit;
+    while bit0 != 0_u32 {
+        let rb = result.wrapping_add(bit0);
+        if num >= rb {
+            num = num.wrapping_sub(rb);
+            result = (result >> 1).wrapping_add(bit0);
+        } else {
+            result >>= 1;
+        }
+        bit0 >>= 2;
+    }
+
+    if num > 65_535_u32 {
+        num = num.wrapping_sub(result);
+        num = num.wrapping_shl(16).wrapping_sub(0x8000_u32);
+        result = result.wrapping_shl(16).wrapping_add(0x8000_u32);
+    } else {
+        num = num.wrapping_shl(16);
+        result = result.wrapping_shl(16);
+    }
+
+    let mut bit1: u32 = 1_u32 << 14;
+    while bit1 != 0_u32 {
+        let rb = result.wrapping_add(bit1);
+        if num >= rb {
+            num = num.wrapping_sub(rb);
+            result = (result >> 1).wrapping_add(bit1);
+        } else {
+            result >>= 1;
+        }
+        bit1 >>= 2;
+    }
+
+    if num > result {
+        result = result.wrapping_add(1_u32);
+    }
+
+    let r_i32: i32 = u32_to_i32_bits(result);
+    if neg {
+        0_i32.wrapping_sub(r_i32)
+    } else {
+        r_i32
+    }
+}
+
+#[inline(always)]
+fn reduce_angle(in_angle: i32) -> i32 {
+    let turns: i32 = in_angle / 411_775_i32;
+    let rem: i32 = in_angle % 411_775_i32;
+    let mut angle: i32 = rem
+        .wrapping_mul(256_i32)
+        .wrapping_add(turns.wrapping_mul(10_991_i32) / 256_i32);
+    if angle > 52_707_179_i32 {
+        angle = angle.wrapping_sub(105_414_357_i32);
+    } else if angle < -52_707_179_i32 {
+        angle = angle.wrapping_add(105_414_357_i32);
+    }
+    angle
+}
+
+#[inline(always)]
+fn fold_angle(angle_in: i32) -> i32 {
+    let mut angle: i32 = angle_in;
+    if angle > 26_353_589_i32 {
+        angle = 52_707_179_i32.wrapping_sub(angle);
+    } else if angle < -26_353_589_i32 {
+        angle = (-52_707_179_i32).wrapping_sub(angle);
+    }
+    let adj: i32 = if angle < 0_i32 { -128_i32 } else { 128_i32 };
+    angle = angle.wrapping_add(adj);
+    angle / 256_i32
+}
+
+#[inline(always)]
+fn fix16_sin_reduced(angle: i32) -> i32 {
+    let in_angle: i32 = fold_angle(angle);
+    let mut temp_angle: i32 = in_angle;
+    let temp_angle_sq: i32 = fix16_mul_scalar(temp_angle, temp_angle);
+
+    let mut temp_out: i32 = temp_angle;
+    temp_angle = fix16_mul_scalar(temp_angle, temp_angle_sq);
+    temp_out = temp_out.wrapping_sub(temp_angle / 6_i32);
+    temp_angle = fix16_mul_scalar(temp_angle, temp_angle_sq);
+    temp_out = temp_out.wrapping_add(temp_angle / 120_i32);
+    temp_angle = fix16_mul_scalar(temp_angle, temp_angle_sq);
+    temp_out = temp_out.wrapping_sub(temp_angle / 5_040_i32);
+    temp_angle = fix16_mul_scalar(temp_angle, temp_angle_sq);
+    temp_out = temp_out.wrapping_add(temp_angle / 362_880_i32);
+    temp_angle = fix16_mul_scalar(temp_angle, temp_angle_sq);
+    temp_out = temp_out.wrapping_sub(temp_angle / 39_916_800_i32);
+
+    if temp_out > FIX16_ONE {
+        FIX16_ONE
+    } else if temp_out < -FIX16_ONE {
+        -FIX16_ONE
+    } else {
+        temp_out
+    }
+}
+
+#[inline(always)]
+pub fn fix16_sin_scalar(in_angle: i32) -> i32 {
+    fix16_sin_reduced(reduce_angle(in_angle))
+}
+
+#[inline(always)]
+pub fn fix16_cos_scalar(in_angle: i32) -> i32 {
+    fix16_sin_reduced(26_353_589_i32.wrapping_sub(fix16_abs_i32(reduce_angle(in_angle))))
+}
+
+#[inline(always)]
+pub fn fix16_atan2_scalar(in_y: i32, in_x: i32) -> i32 {
+    if in_x == 0_i32 && in_y == 0_i32 {
+        return 0_i32;
+    }
+
+    let mut x: i32 = in_x;
+    let mut y: i32 = in_y;
+    let abs_x: u32 = in_x.unsigned_abs();
+    let abs_y: u32 = in_y.unsigned_abs();
+    let max_u: u32 = 0x7FFF_FFFF_u32;
+
+    if abs_x > max_u || abs_y > max_u.wrapping_sub(abs_x) {
+        if (abs_x >> 1) + (abs_y >> 1) > max_u {
+            x = x / 4_i32;
+            y = y / 4_i32;
+        } else {
+            x = x / 2_i32;
+            y = y / 2_i32;
+        }
+    }
+
+    let mask: i32 = y >> 31;
+    let abs_in_y: i32 = y.wrapping_add(mask) ^ mask;
+
+    let mut angle: i32 = if in_x >= 0_i32 {
+        let r = fix16_div_scalar(x.wrapping_sub(abs_in_y), x.wrapping_add(abs_in_y));
+        let r_3 = fix16_mul_scalar(fix16_mul_scalar(r, r), r);
+        fix16_mul_scalar(0x0000_3240_i32, r_3)
+            .wrapping_sub(fix16_mul_scalar(0x0000_FB50_i32, r))
+            .wrapping_add(PI_DIV_4)
+    } else {
+        let r = fix16_div_scalar(x.wrapping_add(abs_in_y), abs_in_y.wrapping_sub(x));
+        let r_3 = fix16_mul_scalar(fix16_mul_scalar(r, r), r);
+        fix16_mul_scalar(0x0000_3240_i32, r_3)
+            .wrapping_sub(fix16_mul_scalar(0x0000_FB50_i32, r))
+            .wrapping_add(THREE_PI_DIV_4)
+    };
+
+    if in_y < 0_i32 {
+        angle = 0_i32.wrapping_sub(angle);
+    }
+    angle
+}
+
+#[inline(always)]
+fn fix16_exp_core(in_value: i32) -> i32 {
+    let neg = in_value < 0_i32;
+    let mag_u: u32 = in_value.unsigned_abs();
+    let ln2: u32 = 186_065_279_u32;
+    let mut remainder: u32 = mag_u.wrapping_shl(12);
+    let mut shift: u32 = 14_u32;
+    while remainder >= ln2 && shift > 0_u32 {
+        remainder -= ln2;
+        shift -= 1_u32;
+    }
+
+    let rem_i32: i32 = u32_to_i32_bits(remainder);
+    let mut term: i32 = rem_i32;
+    let mut sum: u32 = (1_u32 << 28).wrapping_add(remainder);
+    let mut i: u32 = 2_u32;
+    while term != 0_i32 && i <= 16_u32 {
+        let t1 = fix16_mul_scalar(term >> 12, rem_i32);
+        let t2 = fix16_mul_scalar(term & 0xFFF_i32, rem_i32) >> 12;
+        term = t1.wrapping_add(t2).wrapping_add((i >> 1) as i32);
+        term = term / (i as i32);
+        sum = sum.wrapping_add(term.cast_unsigned());
+        i += 1_u32;
+    }
+
+    sum = sum.wrapping_shl(2);
+    sum = sum.wrapping_add((1_u32 << shift) >> 1);
+    let mut result: i32 = u32_to_i32_bits(sum >> shift);
+    if neg {
+        result = fix16_div_scalar(FIX16_ONE, result);
+    }
+    result
+}
+
+#[inline(always)]
+pub fn fix16_exp_scalar(in_value: i32) -> i32 {
+    if in_value == 0_i32 {
+        return FIX16_ONE;
+    }
+    if in_value == FIX16_ONE {
+        return FIX16_E;
+    }
+    if in_value >= 681_391_i32 {
+        return FIX16_MAXIMUM;
+    }
+    if in_value <= -772_243_i32 {
+        return 0_i32;
+    }
+    if in_value < -655_360_i32 {
+        let half = fix16_exp_core(in_value / 2_i32);
+        return fix16_mul_scalar(half, half);
+    }
+    fix16_exp_core(in_value)
+}
+
+#[inline(always)]
+pub fn fix16_log_scalar(in_value_in: i32) -> i32 {
+    if in_value_in <= 0_i32 {
+        return FIX16_MINIMUM;
+    }
+
+    let mut in_value: i32 = in_value_in;
+    let mut guess: i32 = 131_072_i32;
+    let mut scaling: i32 = 0_i32;
+
+    let mut s1: u32 = 0_u32;
+    while in_value > 6_553_600_i32 && s1 < 16_u32 {
+        in_value = fix16_div_scalar(in_value, 3_578_144_i32);
+        scaling = scaling.wrapping_add(262_144_i32);
+        s1 += 1_u32;
+    }
+
+    let mut s2: u32 = 0_u32;
+    while in_value > 0_i32 && in_value < FIX16_ONE && s2 < 32_u32 {
+        in_value = in_value.wrapping_mul(2_i32);
+        scaling = scaling.wrapping_sub(45_426_i32);
+        s2 += 1_u32;
+    }
+
+    let mut count: u32 = 0_u32;
+    let mut keep: bool = true;
+    while keep && count < 11_u32 {
+        let e = fix16_exp_scalar(guess);
+        let mut delta = fix16_div_scalar(in_value.wrapping_sub(e), e);
+        if delta > 196_608_i32 {
+            delta = 196_608_i32;
+        }
+        guess = guess.wrapping_add(delta);
+        keep = count < 10_u32 && (delta > 1_i32 || delta < -1_i32);
+        count += 1_u32;
+    }
+
+    guess.wrapping_add(scaling)
+}
+
+#[inline(always)]
+fn fix16_rs(x: i32) -> i32 {
+    (x >> 1).wrapping_add(x & 1_i32)
+}
+
+#[inline(always)]
+fn fix16_log2_inner(x_in: i32) -> i32 {
+    let mut x: i32 = x_in;
+    let mut result: i32 = 0_i32;
+
+    let mut s2: u32 = 0_u32;
+    while x >= 131_072_i32 && s2 < 32_u32 {
+        result = result.wrapping_add(1_i32);
+        x = fix16_rs(x);
+        s2 += 1_u32;
+    }
+
+    if x == 0_i32 {
+        return result.wrapping_shl(16);
+    }
+
+    let mut k: u32 = 0_u32;
+    while k < 16_u32 {
+        x = fix16_mul_scalar(x, x);
+        result = result.wrapping_shl(1);
+        if x >= 131_072_i32 {
+            result |= 1_i32;
+            x = fix16_rs(x);
+        }
+        k += 1_u32;
+    }
+
+    x = fix16_mul_scalar(x, x);
+    if x >= 131_072_i32 {
+        result = result.wrapping_add(1_i32);
+    }
+    result
+}
+
+#[inline(always)]
+pub fn fix16_log2_scalar(x_in: i32) -> i32 {
+    if x_in <= 0_i32 {
+        return FIX16_OVERFLOW;
+    }
+    let mut x: i32 = x_in;
+    if x < FIX16_ONE {
+        let mut offset: i32 = 0_i32;
+        let mut s1: u32 = 0_u32;
+        while x > 0_i32 && x < FIX16_ONE && s1 < 32_u32 {
+            x = x.wrapping_mul(2_i32);
+            offset = offset.wrapping_sub(FIX16_ONE);
+            s1 += 1_u32;
+        }
+        return fix16_log2_inner(x).wrapping_add(offset);
+    }
+    fix16_log2_inner(x)
+}
+
+/* --- Whole-batch slice kernels (1 FFI call per batch) --- */
+
+pub fn fix16_sadd_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_sadd_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_ssub_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_ssub_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_mul_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_mul_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_lerp16_slice_base(a: &[i32], b: &[i32], fract: &[u16], out: &mut [i32], n: usize)
+    requires {
+        (n ≤ length a.now)
+        × (n ≤ length b.now)
+        × (n ≤ length fract.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_lerp16_scalar(a[i], b[i], fract[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_sqrt_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_sqrt_scalar(input[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_div_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_div_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_sdiv_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_sdiv_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_sin_slice_base(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_sin_scalar(angles[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_cos_slice_base(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_cos_scalar(angles[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_atan2_slice_base(y: &[i32], x: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length y.now) × (n ≤ length x.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_atan2_scalar(y[i], x[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_exp_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_exp_scalar(input[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_log_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_log_scalar(input[i]);
+        i += 1;
+    }
+}
+
+pub fn fix16_log2_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = fix16_log2_scalar(input[i]);
+        i += 1;
+    }
+}
+
+#[inline(always)]
+fn rbit_n_u32(x: u32, n: u32) -> usize {
+    if n == 0_u32 || n > 31_u32 {
+        0
+    } else {
+        let sh: u32 = 32_u32 - n;
+        ((x << sh).reverse_bits()) as usize
+    }
+}
+
+/// Proved zero-bounds-check radix-2 fixed-point FFT (`fix16_fft`, `0 LSB`).
+pub fn fix16_fft_base(input: &[u8], real: &mut [i32], imag: &mut [i32])
+    ensures { (length real.new ≡ length real.old) × (length imag.new ≡ length imag.old) }
+{
+    let in_len = input.len();
+    if in_len < 4 || in_len > 65_536 {
+        return;
+    }
+    let mut tmp: usize = in_len;
+    let mut log_len: u32 = 0_u32;
+    while tmp > 1 && log_len < 64_u32 {
+        tmp >>= 1;
+        log_len += 1_u32;
+    }
+    if log_len < 2_u32 || log_len > 16_u32 {
+        return;
+    }
+    let n: usize = 1_usize << log_len;
+    if n > in_len || n > real.len() || n > imag.len() {
+        return;
+    }
+
+    let quarter: usize = n / 4;
+    let rbit_bits: u32 = log_len - 2_u32;
+    let mut i: usize = 0;
+    while i < quarter {
+        let idx_raw: usize = rbit_n_u32(i as u32, rbit_bits);
+        let base_idx: usize = if idx_raw < quarter { idx_raw } else { 0 };
+        let x0: i32 = (input[base_idx] as i32) << 8;
+        let x1: i32 = (input[base_idx + quarter] as i32) << 8;
+        let x2: i32 = (input[base_idx + 2 * quarter] as i32) << 8;
+        let x3: i32 = (input[base_idx + 3 * quarter] as i32) << 8;
+
+        let out_off: usize = 4 * i;
+        real[out_off] = x0.wrapping_add(x1).wrapping_add(x2).wrapping_add(x3);
+        imag[out_off] = 0_i32;
+        real[out_off + 1] = x0.wrapping_sub(x2);
+        imag[out_off + 1] = x3.wrapping_sub(x1);
+        real[out_off + 2] = x0.wrapping_sub(x1).wrapping_add(x2).wrapping_sub(x3);
+        imag[out_off + 2] = 0_i32;
+        real[out_off + 3] = x0.wrapping_sub(x2);
+        imag[out_off + 3] = x1.wrapping_sub(x3);
+        i += 1;
+    }
+
+    let mut stage: u32 = 2_u32;
+    while stage < log_len {
+        let blocksize: usize = 1_usize << stage;
+        let stride: usize = blocksize * 2;
+        if stride <= n {
+            let blockpairs: usize = n / stride;
+            let mut bi: usize = 0;
+            while bi < blocksize {
+                let angle: i32 = ((FIX16_PI as u32).wrapping_mul(bi as u32) / (blocksize as u32)) as i32;
+                let c: i32 = fix16_cos_scalar(angle);
+                let s: i32 = 0_i32.wrapping_sub(fix16_sin_scalar(angle));
+
+                let mut bp: usize = 0;
+                while bp < blockpairs {
+                    let base: usize = bp * stride + bi;
+                    let odd: usize = base + blocksize;
+                    if odd < n {
+                        let r_odd = real[odd];
+                        let i_odd = imag[odd];
+                        let re = fix16_mul_scalar(r_odd, c).wrapping_sub(fix16_mul_scalar(i_odd, s));
+                        let im = fix16_mul_scalar(i_odd, c).wrapping_add(fix16_mul_scalar(r_odd, s));
+                        let r_base = real[base];
+                        let i_base = imag[base];
+                        real[odd] = r_base.wrapping_sub(re);
+                        imag[odd] = i_base.wrapping_sub(im);
+                        real[base] = r_base.wrapping_add(re);
+                        imag[base] = i_base.wrapping_add(im);
+                    }
+                    bp += 1;
+                }
+                bi += 1;
+            }
+        }
+        stage += 1_u32;
+    }
+
+    let scale: i32 = ((FIX16_ONE as u32).wrapping_mul(256_u32) / (n as u32)) as i32;
+    let mut k: usize = 0;
+    while k < n {
+        real[k] = fix16_mul_scalar(real[k], scale);
+        imag[k] = fix16_mul_scalar(imag[k], scale);
+        k += 1;
+    }
+}
+
+#[test]
+fn test_libfixmath_base()
+    panics_only_if { ⊤ }
+{
+    assert_eq!(fix16_sadd_scalar(0x7FFF_FFFF_i32, 1_i32), 0x7FFF_FFFF_i32);
+    assert_eq!(fix16_ssub_scalar(-2147483647_i32 - 1_i32, 1_i32), -2147483647_i32 - 1_i32);
+    assert_eq!(fix16_lerp16_scalar(0_i32, 65_536_i32, 32_768_u16), 32_768_i32);
+    assert_eq!(fix16_mul_scalar(65_536_i32, 65_536_i32), 65_536_i32);
+    assert_eq!(fix16_div_scalar(131_072_i32, 65_536_i32), 131_072_i32);
+    assert_eq!(fix16_sqrt_scalar(262_144_i32), 131_072_i32);
+    assert_eq!(fix16_exp_scalar(0_i32), 65_536_i32);
+    assert_eq!(fix16_exp_scalar(65_536_i32), 178_145_i32);
+}

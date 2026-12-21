@@ -1,0 +1,187 @@
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.libfixmath_base.crate.given use
+    fix16_atan2_slice_base-given,
+    fix16_cos_slice_base-given,
+    fix16_div_scalar-given,
+    fix16_div_slice_base-given,
+    fix16_exp_core-given,
+    fix16_exp_slice_base-given,
+    fix16_fft_base-given,
+    fix16_lerp16_slice_base-given,
+    fix16_log2_inner-given,
+    fix16_log2_scalar-given,
+    fix16_log2_slice_base-given,
+    fix16_log_scalar-given,
+    fix16_log_slice_base-given,
+    fix16_mul_slice_base-given,
+    fix16_sadd_slice_base-given,
+    fix16_sdiv_slice_base-given,
+    fix16_sin_slice_base-given,
+    fix16_sqrt_scalar-given,
+    fix16_sqrt_slice_base-given,
+    fix16_ssub_slice_base-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub fix16_div_scalar {𝓁} : fix16_div_scalar-given {𝓁, _}
+fix16_div_scalar = record {
+  loop-divider = λ now. (1 ≤ now.divider) × (now.bit_pos ≤ 17);
+  loop-divider-measure = λ now. now.bit_pos;
+  loop-remainder = λ now. (1 ≤ now.divider) × (now.rem_steps ≤ 18);
+  loop-remainder-measure = λ now. now.rem_steps;
+}
+
+abbrev pub fix16_sqrt_scalar {𝓁} : fix16_sqrt_scalar-given {𝓁, _}
+fix16_sqrt_scalar = record {
+  loop-bit = λ now. ⊤;
+  loop-bit-measure = λ now. now.bit;
+  loop-bit0 = λ now. ⊤;
+  loop-bit0-measure = λ now. now.bit0;
+  loop-bit1 = λ now. ⊤;
+  loop-bit1-measure = λ now. now.bit1;
+}
+
+abbrev pub fix16_exp_core {𝓁} : fix16_exp_core-given {𝓁, _}
+fix16_exp_core = record {
+  loop-remainder = λ now. now.shift ≤ 14;
+  loop-remainder-measure = λ now. now.shift;
+  loop-term = λ now. (2 ≤ now.i) × (now.i ≤ 17);
+  loop-term-measure = λ now. 17 - now.i;
+}
+
+abbrev pub fix16_log_scalar {𝓁} : fix16_log_scalar-given {𝓁, _}
+fix16_log_scalar = record {
+  loop-in_value = λ now. now.s1 ≤ 16;
+  loop-in_value-measure = λ now. 16 - now.s1;
+  loop-in_value-2 = λ now. now.s2 ≤ 32;
+  loop-in_value-2-measure = λ now. 32 - now.s2;
+  loop-keep = λ now. now.count ≤ 11;
+  loop-keep-measure = λ now. 11 - now.count;
+}
+
+abbrev pub fix16_log2_inner {𝓁} : fix16_log2_inner-given {𝓁, _}
+fix16_log2_inner = record {
+  loop-x = λ now. now.s2 ≤ 32;
+  loop-x-measure = λ now. 32 - now.s2;
+  loop-k = λ now. now.k ≤ 16;
+  loop-k-measure = λ now. 16 - now.k;
+}
+
+abbrev pub fix16_log2_scalar {𝓁} : fix16_log2_scalar-given {𝓁, _}
+fix16_log2_scalar = record {
+  loop-x = λ now. now.s1 ≤ 32;
+  loop-x-measure = λ now. 32 - now.s1;
+}
+
+abbrev pub fix16_sadd_slice_base {𝓁} : fix16_sadd_slice_base-given {𝓁, _}
+fix16_sadd_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_ssub_slice_base {𝓁} : fix16_ssub_slice_base-given {𝓁, _}
+fix16_ssub_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_mul_slice_base {𝓁} : fix16_mul_slice_base-given {𝓁, _}
+fix16_mul_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_lerp16_slice_base {𝓁} : fix16_lerp16_slice_base-given {𝓁, _}
+fix16_lerp16_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_sqrt_slice_base {𝓁} : fix16_sqrt_slice_base-given {𝓁, _}
+fix16_sqrt_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_div_slice_base {𝓁} : fix16_div_slice_base-given {𝓁, _}
+fix16_div_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_sdiv_slice_base {𝓁} : fix16_sdiv_slice_base-given {𝓁, _}
+fix16_sdiv_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_sin_slice_base {𝓁} : fix16_sin_slice_base-given {𝓁, _}
+fix16_sin_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_cos_slice_base {𝓁} : fix16_cos_slice_base-given {𝓁, _}
+fix16_cos_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_atan2_slice_base {𝓁} : fix16_atan2_slice_base-given {𝓁, _}
+fix16_atan2_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_exp_slice_base {𝓁} : fix16_exp_slice_base-given {𝓁, _}
+fix16_exp_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_log_slice_base {𝓁} : fix16_log_slice_base-given {𝓁, _}
+fix16_log_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_log2_slice_base {𝓁} : fix16_log2_slice_base-given {𝓁, _}
+fix16_log2_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub fix16_fft_base {𝓁} : fix16_fft_base-given {𝓁, _}
+fix16_fft_base = record {
+  loop-tmp = λ now. (1 ≤ now.tmp) × (now.log_len ≤ 64);
+  loop-tmp-measure = λ now. now.tmp;
+  loop-i = λ now.
+    (now.i ≤ now.quarter)
+    × (length now.real.old ≡ length now.args.real.old)
+    × (length now.imag.old ≡ length now.args.imag.old);
+  loop-i-measure = λ now. now.quarter - now.i;
+  loop-stage = λ now.
+    (2 ≤ now.stage)
+    × (now.stage ≤ now.log_len)
+    × (length now.real.old ≡ length now.args.real.old)
+    × (length now.imag.old ≡ length now.args.imag.old);
+  loop-stage-measure = λ now. now.log_len - now.stage;
+  loop-bi = λ now.
+    (now.bi ≤ now.blocksize)
+    × (length now.real.old ≡ length now.args.real.old)
+    × (length now.imag.old ≡ length now.args.imag.old);
+  loop-bi-measure = λ now. now.blocksize - now.bi;
+  loop-bp = λ now.
+    (now.bp ≤ now.blockpairs)
+    × (length now.real.old ≡ length now.args.real.old)
+    × (length now.imag.old ≡ length now.args.imag.old);
+  loop-bp-measure = λ now. now.blockpairs - now.bp;
+  loop-k = λ now.
+    (now.k ≤ now.n)
+    × (length now.real.old ≡ length now.args.real.old)
+    × (length now.imag.old ≡ length now.args.imag.old);
+  loop-k-measure = λ now. now.n - now.k;
+}

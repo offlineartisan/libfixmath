@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod FixmathTheorems
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.libfixmath_base.crate.needs use fix16_lerp16_scalar-cast-result-goal
+from Rattle.libfixmath_base.crate.proofs.FixmathTheorems use lerp16-convex-bounds-z
+from Rattle.libfixmath_base.specs use q16_max, q16_min
+from native.List use length-set
+
+pub ruleset default_tactic = (with_elements, with_powers, signed, auto, length-set)
+
+pub fix16_lerp16_scalar-cast-result {𝓁} : fix16_lerp16_scalar-cast-result-goal {𝓁}
+fix16_lerp16_scalar-cast-result known =
+    let bounds = lerp16-convex-bounds-z
+        q16_min q16_max known.args.a known.args.b known.args.fract
+        grind grind grind grind omega in
+    grind (bounds, signed)

@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, lanes
+from Rattle.core.specs.Numbers.Simd use i32 as simd_i32
+use Rattle.libfixmath_opt.crate.needs
+from Rattle.libfixmath_opt.specs use lane_i32, sadd_q16, ssub_q16
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or, length, length-set
+from std.List use List, zip_with
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+pub simd_i32_op :
+    (op : ℤ → ℤ → ℤ) (a b r : List ℤ) (l : ℕ)
+    → r ≡ zip_with op a b
+    → l < length a → l < length b
+    → lane_i32 r l ≡ op (lane_i32 a l) (lane_i32 b l)
+simd_i32_op op a b r l eq ia ib =
+    ap (λ xs. get_or xs l (pos 0)) eq
+    ∙ get_or-zip_with op a b l (pos 0) (pos 0) (pos 0) ia ib
+
+pub ruleset default_tactic = (with_elements, with_powers, signed, auto, lanes, length-set)
+
+pub sadd_i32x8-returns {𝓁} : needs.sadd_i32x8-returns-goal {𝓁}
+sadd_i32x8-returns known l lt =
+    let h = simd_i32_op simd_i32.saturating_add known.args.a known.args.b known.saturating_add.result l
+        known.saturating_add.ensures.value omega omega in
+    grind (h)
+
+pub ssub_i32x8-returns {𝓁} : needs.ssub_i32x8-returns-goal {𝓁}
+ssub_i32x8-returns known l lt =
+    let h = simd_i32_op simd_i32.saturating_sub known.args.a known.args.b known.saturating_sub.result l
+        known.saturating_sub.ensures.value omega omega in
+    grind (h)

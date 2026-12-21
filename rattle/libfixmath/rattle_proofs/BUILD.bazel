@@ -1,0 +1,32 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "libfixmath_bridge",
+    deps = [
+        "@rattle//library/std",
+        "//libfixmath/base:libfixmath_base",
+        "//libfixmath/opt:libfixmath_opt",
+    ],
+)
+
+rattle_exports(
+    name = "exports",
+    crate = ":libfixmath_bridge",
+)
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "liblibfixmath_rattle.so",
+    crate = ":libfixmath_bridge",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

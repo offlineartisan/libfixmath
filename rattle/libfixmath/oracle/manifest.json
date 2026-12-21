@@ -1,0 +1,287 @@
+{
+  "algorithm": "libfixmath",
+  "upstream_repo": "PetteriAimonen/libfixmath",
+  "upstream_commit": "eb9220c57e477e822357e28f86c909f381a5e751",
+  "license": "MIT",
+  "regime": "A (exact 0 LSB bit-exact i32 Q16.16 parity with upstream libfixmath compiled with -O2 -fno-fast-math -DFIXMATH_NO_CACHE)",
+  "compiler": "gcc (GCC) 16.2.1 20260810",
+  "compile_command": "gcc -O2 -fno-fast-math -DFIXMATH_NO_CACHE -Wall -Wextra -Iupstream/libfixmath oracle/gen_oracle.c upstream/libfixmath/fix16.c upstream/libfixmath/fix16_sqrt.c upstream/libfixmath/fix16_trig.c upstream/libfixmath/fix16_exp.c upstream/libfixmath/fix16_fft.c -o /tmp/libfixmath_gen_oracle",
+  "build_configuration": {
+    "FIXMATH_NO_CACHE": true,
+    "FIXMATH_NO_OVERFLOW": false,
+    "FIXMATH_NO_ROUNDING": false,
+    "FIXMATH_NO_64BIT": false,
+    "FIXMATH_OPTIMIZE_8BIT": false,
+    "FIXMATH_NO_HARD_DIVISION": false,
+    "FIXMATH_SIN_LUT": false,
+    "FIXMATH_FAST_SIN": false,
+    "FFT_INPUT_TYPE": "uint8_t",
+    "FFT_INPUT_CONVERT": "(x << 8)",
+    "FFT_OUTPUT_SCALE": "fix16_one * 256 / transform_size"
+  },
+  "upstream_verification": {
+    "cmake_build_type": "Release",
+    "ctest_passed": 242,
+    "ctest_total": 242,
+    "fixtest_exit_code": 0
+  },
+  "determinism_check": {
+    "independent_runs": 2,
+    "diff_bytes": 0
+  },
+  "sha256sums_file": "sha256sums.txt",
+  "fixture_counts": {
+    "inputs": 13,
+    "goldens": 19,
+    "total_files": 32,
+    "total_golden_i32_elements": 57344,
+    "total_golden_bytes": 229376
+  },
+  "inputs": [
+    {
+      "path": "inputs/arith_pairs_4096.bin",
+      "format": "interleaved [a, b] i32_le pairs (4096 pairs; 32 corner pairs + 32x32 critical cross-product + stratified PRNG)",
+      "elements": 8192,
+      "bytes": 32768,
+      "sha256": "0b3047d4d1a1118361b0690ebae730c8ebaeda4ac6dffed8c22a7f0464ce392e"
+    },
+    {
+      "path": "inputs/lerp16_4096.bin",
+      "format": "interleaved [a, b, fract_u16_zext] i32_le triples (4096 records)",
+      "elements": 12288,
+      "bytes": 49152,
+      "sha256": "8629fe8360fd538d66baba9c5b1c9abf5d7135a10e40df127f8c358ae7a9edd1"
+    },
+    {
+      "path": "inputs/sqrt_4096.bin",
+      "format": "i32_le Q16.16 values (corners, INT32_MIN/MAX, perfect squares, negatives, stratified PRNG)",
+      "elements": 4096,
+      "bytes": 16384,
+      "sha256": "2c9e16077166a5f8564aecbd1dce941b701425841af157ddf9a6fe60a9afcd30"
+    },
+    {
+      "path": "inputs/trig_angles_4096.bin",
+      "format": "i32_le Q16.16 angles (quadrant corners, INT32_MIN/MAX, dense [-4pi, 4pi] sweep, full-range PRNG)",
+      "elements": 4096,
+      "bytes": 16384,
+      "sha256": "13cd8c4bb7399dff804e4b00fb829a72ed247237b82376b4d34bee8057c51665"
+    },
+    {
+      "path": "inputs/atan2_pairs_4096.bin",
+      "format": "interleaved [y, x] i32_le pairs (4096 pairs; (0,0), axes, large-coord scaling edges, 4 quadrants)",
+      "elements": 8192,
+      "bytes": 32768,
+      "sha256": "424b529cd771eabb093d7a44aa1f9ca92c96fe742a537fd8df28260eae67265c"
+    },
+    {
+      "path": "inputs/exp_4096.bin",
+      "format": "i32_le Q16.16 inputs (saturation/underflow thresholds, x < -10 half-square path, sweep [-780000, 690000], PRNG)",
+      "elements": 4096,
+      "bytes": 16384,
+      "sha256": "ad436e802422aa34b2af998b7e9d957d860e5e767386024393dd85ab24364331"
+    },
+    {
+      "path": "inputs/log_4096.bin",
+      "format": "i32_le Q16.16 inputs (<=0 invalid, sub-unit, [1, 100], >100, powers of 2, INT32_MIN/MAX)",
+      "elements": 4096,
+      "bytes": 16384,
+      "sha256": "0f157df2786bb95fca86c2a8eb8cacfed03f39993cacbcd3a17b66cd37f28d25"
+    },
+    {
+      "path": "inputs/fft_64_multitone.u8.bin",
+      "format": "u8 real FFT input (N=64 multi-tone sine)",
+      "elements": 64,
+      "bytes": 64,
+      "sha256": "9eb4a287f1877ec7dab927441996bfa0290cc047191e3eb1f38ff2018abbe4d8"
+    },
+    {
+      "path": "inputs/fft_256_chirp.u8.bin",
+      "format": "u8 real FFT input (N=256 quadratic-phase chirp)",
+      "elements": 256,
+      "bytes": 256,
+      "sha256": "d1e3e3367d9ce941c9c989cef27ab4a36c9e583e9f8e4d85d4211a3aeffae5e9"
+    },
+    {
+      "path": "inputs/fft_1024_chirp.u8.bin",
+      "format": "u8 real FFT input (N=1024 chirp + harmonic)",
+      "elements": 1024,
+      "bytes": 1024,
+      "sha256": "9962275e7d0ae57763893744b4bdb885b5a7532960157bdf469607f38a683443"
+    },
+    {
+      "path": "inputs/fft_256_silence.u8.bin",
+      "format": "u8 real FFT input (N=256 all-zero silence)",
+      "elements": 256,
+      "bytes": 256,
+      "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+    },
+    {
+      "path": "inputs/fft_256_impulse.u8.bin",
+      "format": "u8 real FFT input (N=256 impulse [255, 0, ...])",
+      "elements": 256,
+      "bytes": 256,
+      "sha256": "bf747ad2897664e3a11507c37a46cc0699c7c20f2e7369659d69234d0322b676"
+    },
+    {
+      "path": "inputs/fft_256_full_scale.u8.bin",
+      "format": "u8 real FFT input (N=256 all-255 full-scale)",
+      "elements": 256,
+      "bytes": 256,
+      "sha256": "3d6876a0146de8576eb2395a858de1213d1b92c65b779df3a331cfd5a4584546"
+    }
+  ],
+  "goldens": [
+    {
+      "kernel": "fix16_sadd",
+      "input": "inputs/arith_pairs_4096.bin",
+      "path": "golden/fix16_sadd_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "2be4af443fb14fca8333a8e0b2c31d117feb7609a899bc625ae99fbb43df89bf"
+    },
+    {
+      "kernel": "fix16_ssub",
+      "input": "inputs/arith_pairs_4096.bin",
+      "path": "golden/fix16_ssub_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "905352f69436053d1c218699d50749fbb621a325e295e3088365451e5efd3c5a"
+    },
+    {
+      "kernel": "fix16_mul",
+      "input": "inputs/arith_pairs_4096.bin",
+      "path": "golden/fix16_mul_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "64b2fedb8d1a77314a699a1384b5badd915485cba4357dc5165a99685b7328b7"
+    },
+    {
+      "kernel": "fix16_div",
+      "input": "inputs/arith_pairs_4096.bin",
+      "path": "golden/fix16_div_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "10f006bb617eeba3872cffd71a31d19010507e890225025e29d13673919697a9"
+    },
+    {
+      "kernel": "fix16_sdiv",
+      "input": "inputs/arith_pairs_4096.bin",
+      "path": "golden/fix16_sdiv_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "784a5c64535f1c64ee114ac6d8f64a7c86ad5114905cc2a94901e49f9cd55e25"
+    },
+    {
+      "kernel": "fix16_lerp16",
+      "input": "inputs/lerp16_4096.bin",
+      "path": "golden/fix16_lerp16_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "2bf3211ceb50c0ed9546bee6126affe86b8194bc9f514f3ac797ba99eec14a17"
+    },
+    {
+      "kernel": "fix16_sqrt",
+      "input": "inputs/sqrt_4096.bin",
+      "path": "golden/fix16_sqrt_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "138ba0695fcfab47625df0b6af37929822e091d23250f59921f6c0c1dd0d0623"
+    },
+    {
+      "kernel": "fix16_sin",
+      "input": "inputs/trig_angles_4096.bin",
+      "path": "golden/fix16_sin_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "1ec9e63b014d2ff0a12424b91fe8c8d2a2f9b2b40247458f6635049e60971038"
+    },
+    {
+      "kernel": "fix16_cos",
+      "input": "inputs/trig_angles_4096.bin",
+      "path": "golden/fix16_cos_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "ffcf9e12b40380acf0adfb6c05c5b3c76fe89a0fefa705ab743074de3f5c77a3"
+    },
+    {
+      "kernel": "fix16_atan2",
+      "input": "inputs/atan2_pairs_4096.bin",
+      "path": "golden/fix16_atan2_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "1eca4732d97175dcdbaacbb69afb70663d9d0241420edb8e0685044597ee95b1"
+    },
+    {
+      "kernel": "fix16_exp",
+      "input": "inputs/exp_4096.bin",
+      "path": "golden/fix16_exp_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "7d04ba57acd435dd6dc6086589ba94da630b2e937fa14e34c01a96597448be35"
+    },
+    {
+      "kernel": "fix16_log",
+      "input": "inputs/log_4096.bin",
+      "path": "golden/fix16_log_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "1455b1595b44b0a2cd0c3a28261f30c0b573096be483189e40f4e2dbea04dec9"
+    },
+    {
+      "kernel": "fix16_log2",
+      "input": "inputs/log_4096.bin",
+      "path": "golden/fix16_log2_4096.bin",
+      "elements_i32": 4096,
+      "bytes": 16384,
+      "sha256": "2fcbe7afd88141e9a3c4fff5ffccb86e559774495723da98a64527b02d19d16d"
+    },
+    {
+      "kernel": "fix16_fft (N=64 multitone)",
+      "input": "inputs/fft_64_multitone.u8.bin",
+      "path": "golden/fft_64_multitone.out.bin",
+      "elements_i32": 128,
+      "bytes": 512,
+      "sha256": "00e063e806b9743294fd82372b27832fe57ea9579fd9a9cde383e936090bcaa0"
+    },
+    {
+      "kernel": "fix16_fft (N=256 chirp)",
+      "input": "inputs/fft_256_chirp.u8.bin",
+      "path": "golden/fft_256_chirp.out.bin",
+      "elements_i32": 512,
+      "bytes": 2048,
+      "sha256": "f87a007113e0c36f6ffced293d733b0efa2aa9581288f05d9b66c827fd0b0da1"
+    },
+    {
+      "kernel": "fix16_fft (N=1024 chirp)",
+      "input": "inputs/fft_1024_chirp.u8.bin",
+      "path": "golden/fft_1024_chirp.out.bin",
+      "elements_i32": 2048,
+      "bytes": 8192,
+      "sha256": "16f722b61815ae22433760910c0af42edf0654f13975db7bd62bd4fa10a75841"
+    },
+    {
+      "kernel": "fix16_fft (N=256 silence)",
+      "input": "inputs/fft_256_silence.u8.bin",
+      "path": "golden/fft_256_silence.out.bin",
+      "elements_i32": 512,
+      "bytes": 2048,
+      "sha256": "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+    },
+    {
+      "kernel": "fix16_fft (N=256 impulse)",
+      "input": "inputs/fft_256_impulse.u8.bin",
+      "path": "golden/fft_256_impulse.out.bin",
+      "elements_i32": 512,
+      "bytes": 2048,
+      "sha256": "4bfc020ded9eca8c4ce4b8694d39c1e842fdd137df46740e6c95f504e4613117"
+    },
+    {
+      "kernel": "fix16_fft (N=256 full_scale)",
+      "input": "inputs/fft_256_full_scale.u8.bin",
+      "path": "golden/fft_256_full_scale.out.bin",
+      "elements_i32": 512,
+      "bytes": 2048,
+      "sha256": "adb3aa33b915897fc500e11ab59f5295dcde9e681ebd7551549143e218378983"
+    }
+  ]
+}

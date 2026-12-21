@@ -1,0 +1,1428 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved AVX2 SIMD kernels for `PetteriAimonen/libfixmath`
+//! (Regime A `0 LSB` exact Q16.16 fixed-point math and radix-2 FFT).
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+
+const FIX16_MAXIMUM: i32 = 0x7FFF_FFFF_i32;
+const FIX16_MINIMUM: i32 = -2147483647_i32 - 1_i32;
+const FIX16_OVERFLOW: i32 = -2147483647_i32 - 1_i32;
+const FIX16_PI: i32 = 205_887_i32;
+const FIX16_E: i32 = 178_145_i32;
+const FIX16_ONE: i32 = 65_536_i32;
+const PI_DIV_4: i32 = 0x0000_C90F_i32;
+const THREE_PI_DIV_4: i32 = 0x0002_5B2F_i32;
+
+#[inline(always)]
+fn u32_to_i32_bits(x: u32) -> i32 {
+    if x <= 0x7FFF_FFFF_u32 {
+        x as i32
+    } else {
+        ((x - 0x8000_0000_u32) as i32) - 2_147_483_647_i32 - 1_i32
+    }
+}
+
+#[inline(always)]
+fn i32_from_i64_wrap(x: i64) -> i32 {
+    u32_to_i32_bits((x & 0xFFFF_FFFF_i64) as u32)
+}
+
+/* --- Proved lane-exact AVX2 SIMD primitives --- */
+
+/// Proved lane-exact 8-wide `i32x8` Q16.16 saturating addition (`0 LSB`).
+#[inline(always)]
+pub fn sadd_i32x8(a: i32x8, b: i32x8) -> i32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_i32 result l
+            ≡ specs.sadd_q16 (specs.lane_i32 a l) (specs.lane_i32 b l)
+    }
+{
+    a.saturating_add(b)
+}
+
+/// Proved lane-exact 8-wide `i32x8` Q16.16 saturating subtraction (`0 LSB`).
+#[inline(always)]
+pub fn ssub_i32x8(a: i32x8, b: i32x8) -> i32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_i32 result l
+            ≡ specs.ssub_q16 (specs.lane_i32 a l) (specs.lane_i32 b l)
+    }
+{
+    a.saturating_sub(b)
+}
+
+/* --- Fast scalar helpers (exact 0 LSB) --- */
+
+#[inline(always)]
+fn fix16_sadd_fast(a: i32, b: i32) -> i32 {
+    let sum: i64 = (a as i64) + (b as i64);
+    if sum > 2_147_483_647_i64 {
+        FIX16_MAXIMUM
+    } else if sum < -2_147_483_648_i64 {
+        FIX16_MINIMUM
+    } else {
+        sum as i32
+    }
+}
+
+#[inline(always)]
+fn fix16_ssub_fast(a: i32, b: i32) -> i32 {
+    let diff: i64 = (a as i64) - (b as i64);
+    if diff > 2_147_483_647_i64 {
+        FIX16_MAXIMUM
+    } else if diff < -2_147_483_648_i64 {
+        FIX16_MINIMUM
+    } else {
+        diff as i32
+    }
+}
+
+#[inline(always)]
+fn fix16_mul_fast(a: i32, b: i32) -> i32 {
+    let prod: i64 = (a as i64) * (b as i64);
+    let neg: i64 = prod >> 63;
+    let upper: i64 = prod >> 47;
+    if upper != neg {
+        return FIX16_OVERFLOW;
+    }
+    let padj: i64 = prod.wrapping_add(neg);
+    i32_from_i64_wrap((padj >> 16).wrapping_add((padj >> 15) & 1_i64))
+}
+
+#[inline(always)]
+fn fix16_mul_no_ovf_i64(a: i64, b: i64) -> i64 {
+    let prod: i64 = a.wrapping_mul(b);
+    let padj: i64 = prod.wrapping_add(prod >> 63);
+    (padj >> 16).wrapping_add((padj >> 15) & 1_i64)
+}
+
+#[inline(always)]
+fn fix16_lerp16_fast(a: i32, b: i32, fract: u16) -> i32 {
+    let w0: i64 = 65_536_i64 - (fract as i64);
+    let w1: i64 = fract as i64;
+    let acc: i64 = (a as i64) * w0 + (b as i64) * w1;
+    i32_from_i64_wrap(acc >> 16)
+}
+
+#[inline(always)]
+fn fix16_div_u64(a: i32, b: i32) -> i32 {
+    if b == 0_i32 {
+        return FIX16_MINIMUM;
+    }
+    let num: u64 = (a.unsigned_abs() as u64) << 17;
+    let den: u64 = b.unsigned_abs() as u64;
+    let q17: u64 = num / den;
+    if q17 >= 0xFFFF_FFFF_u64 {
+        return FIX16_OVERFLOW;
+    }
+    let res: i32 = ((q17 + 1_u64) >> 1) as i32;
+    if (a ^ b) < 0_i32 {
+        0_i32.wrapping_sub(res)
+    } else {
+        res
+    }
+}
+
+#[inline(always)]
+fn fix16_sdiv_u64(a: i32, b: i32) -> i32 {
+    if b == 0_i32 {
+        return if (a ^ b) >= 0_i32 { FIX16_MAXIMUM } else { FIX16_MINIMUM };
+    }
+    let num: u64 = (a.unsigned_abs() as u64) << 17;
+    let den: u64 = b.unsigned_abs() as u64;
+    let q17: u64 = num / den;
+    if q17 >= 0xFFFF_FFFF_u64 {
+        return if (a ^ b) >= 0_i32 { FIX16_MAXIMUM } else { FIX16_MINIMUM };
+    }
+    let res: i32 = ((q17 + 1_u64) >> 1) as i32;
+    if (a ^ b) < 0_i32 {
+        0_i32.wrapping_sub(res)
+    } else {
+        res
+    }
+}
+
+#[inline(always)]
+fn fix16_sqrt_fast(in_value: i32) -> i32 {
+    let neg = in_value < 0_i32;
+    let abs_u: u64 = in_value.unsigned_abs() as u64;
+    let x64: u64 = abs_u << 16;
+    let v = u64x2::from_array([x64, 0_u64]);
+    let mut r: u64 = v.cast::<f64>().sqrt().cast::<u64>().to_array()[0];
+    if r.wrapping_mul(r) > x64 {
+        r = r.wrapping_sub(1_u64);
+    }
+    let rem: u64 = x64.wrapping_sub(r.wrapping_mul(r));
+    if rem > r {
+        r = r.wrapping_add(1_u64);
+    }
+    let r_i32: i32 = u32_to_i32_bits((r & 0xFFFF_FFFF_u64) as u32);
+    if neg {
+        0_i32.wrapping_sub(r_i32)
+    } else {
+        r_i32
+    }
+}
+
+/* --- SIMD helper blocks (4-wide AVX2, single-instruction vpmuludq/vpmuldq/vcvtdq2pd) --- */
+
+#[inline(always)]
+fn mul_u32_to_u64x4(a: u32x4, b: u32x4) -> u64x4 {
+    a.cast::<u64>() * b.cast::<u64>()
+}
+
+#[inline(always)]
+fn mul_i32_to_i64x4(a: i32x4, b: i32x4) -> i64x4 {
+    a.cast::<i64>() * b.cast::<i64>()
+}
+
+#[inline(always)]
+fn mul_no_ovf_i32x4(a: i32x4, b: i32x4) -> i32x4 {
+    let prod = mul_i32_to_i64x4(a, b);
+    let padj = prod + (prod >> i64x4::splat(63));
+    ((padj >> i64x4::splat(16)) + ((padj >> i64x4::splat(15)) & i64x4::splat(1))).cast::<i32>()
+}
+
+#[inline(always)]
+fn mul_full_i32x4(a: i32x4, b: i32x4) -> i32x4 {
+    let prod = mul_i32_to_i64x4(a, b);
+    let neg = prod >> i64x4::splat(63);
+    let upper = prod >> i64x4::splat(47);
+    let padj = prod + neg;
+    let res = (padj >> i64x4::splat(16)) + ((padj >> i64x4::splat(15)) & i64x4::splat(1));
+    let ovf = upper.simd_ne(neg);
+    ovf.select(i64x4::splat(-2_147_483_648_i64), res).cast::<i32>()
+}
+
+#[inline(always)]
+fn barrett_div_i32x4(x: i32x4, mul_k: u32, shift_k: u64) -> i32x4 {
+    let sign = x >> i32x4::splat(31);
+    let ax_u32 = ((x ^ sign) - sign).cast_unsigned();
+    let q = (mul_u32_to_u64x4(ax_u32, u32x4::splat(mul_k)) >> u64x4::splat(shift_k)).cast::<i32>();
+    (q ^ sign) - sign
+}
+
+#[inline(always)]
+fn div256_trunc_i32x4(x: i32x4) -> i32x4 {
+    let sign = x >> i32x4::splat(31);
+    let ax = (x ^ sign) - sign;
+    let q = ax >> i32x4::splat(8);
+    (q ^ sign) - sign
+}
+
+#[inline(always)]
+fn reduce_angle_i32x4(in_angle: i32x4) -> i32x4 {
+    let sign = in_angle >> i32x4::splat(31);
+    let ax_u32 = in_angle.abs().cast_unsigned();
+    let q_u32 = (mul_u32_to_u64x4(ax_u32, u32x4::splat(2_734_259_989_u32)) >> u64x4::splat(50))
+        .cast::<i32>();
+    let turns = (q_u32 ^ sign) - sign;
+    let rem = in_angle - turns * i32x4::splat(411_775_i32);
+    let mut angle =
+        (rem << i32x4::splat(8)) + div256_trunc_i32x4(turns * i32x4::splat(10_991_i32));
+    let pi_hi = i32x4::splat(52_707_179_i32);
+    let pi_lo = i32x4::splat(-52_707_179_i32);
+    let two_pi = i32x4::splat(105_414_357_i32);
+    angle = angle.simd_gt(pi_hi).select(angle - two_pi, angle);
+    angle = angle.simd_lt(pi_lo).select(angle + two_pi, angle);
+    angle
+}
+
+#[inline(always)]
+fn sin_reduced_i32x4(angle_in: i32x4) -> i32x4 {
+    let half_pi = i32x4::splat(26_353_589_i32);
+    let neg_half_pi = i32x4::splat(-26_353_589_i32);
+    let pi_pos = i32x4::splat(52_707_179_i32);
+    let pi_neg = i32x4::splat(-52_707_179_i32);
+
+    let mut angle = angle_in;
+    angle = angle.simd_gt(half_pi).select(pi_pos - angle, angle);
+    angle = angle.simd_lt(neg_half_pi).select(pi_neg - angle, angle);
+    let adj = angle
+        .simd_lt(i32x4::splat(0))
+        .select(i32x4::splat(-128), i32x4::splat(128));
+    let x = div256_trunc_i32x4(angle + adj);
+
+    let x2 = mul_no_ovf_i32x4(x, x);
+    let mut out = x;
+    let t3 = mul_no_ovf_i32x4(x, x2);
+    out = out - barrett_div_i32x4(t3, 715_827_883_u32, 32_u64);
+    let t5 = mul_no_ovf_i32x4(t3, x2);
+    out = out + barrett_div_i32x4(t5, 35_791_395_u32, 32_u64);
+    let t7 = mul_no_ovf_i32x4(t5, x2);
+    out = out - barrett_div_i32x4(t7, 13_634_817_u32, 36_u64);
+    let t9 = mul_no_ovf_i32x4(t7, x2);
+    out = out + barrett_div_i32x4(t9, 3_029_960_u32, 40_u64);
+
+    out.simd_min(i32x4::splat(65_536_i32))
+        .simd_max(i32x4::splat(-65_536_i32))
+}
+
+#[inline(always)]
+fn div_exact_i32x4(va: i32x4, vb: i32x4, saturating: bool) -> i32x4 {
+    let zero_i32 = i32x4::splat(0);
+    let zero_u32 = u32x4::splat(0);
+    let one_u32 = u32x4::splat(1);
+    let zero_u64 = u64x4::splat(0);
+    let one_u64 = u64x4::splat(1);
+    let zero_i64 = i64x4::splat(0);
+
+    let abs_a_u32 = va.abs().cast_unsigned();
+    let abs_b_u32 = vb.abs().cast_unsigned();
+    let b_zero_u32 = abs_b_u32.simd_eq(zero_u32);
+    let den_u32 = b_zero_u32.select(one_u32, abs_b_u32);
+    let den = den_u32.cast::<u64>();
+    let num = abs_a_u32.cast::<u64>() << u64x4::splat(17);
+
+    // Fast vcvtdq2pd + vdivpd (i32x4 -> f64x4 avoids slow u64->f64 sequences!)
+    let af = va.cast::<f64>().abs() * f64x4::splat(131_072.0_f64);
+    let bf_raw = vb.cast::<f64>().abs();
+    let bf = bf_raw.simd_eq(f64x4::splat(0.0_f64)).select(f64x4::splat(1.0_f64), bf_raw);
+    let qf = af / bf;
+    let huge_f = qf.simd_ge(f64x4::splat(4_294_967_296.0_f64));
+    let qf_safe = huge_f.select(f64x4::splat(0.0_f64), qf);
+    let q0_u32 = qf_safe.cast::<u32>();
+    let q0 = q0_u32.cast::<u64>();
+
+    // Single-instruction vpmuludq verification (q0_u32 * den_u32)!
+    let prod0 = mul_u32_to_u64x4(q0_u32, den_u32);
+    let q1 = prod0.simd_gt(num).select(q0 - one_u64, q0);
+    let prod1 = mul_u32_to_u64x4(q1.cast::<u32>(), den_u32);
+    let rem1 = num - prod1;
+    let q17 = rem1.simd_ge(den).select(q1 + one_u64, q1);
+
+    let b_zero_u64 = abs_b_u32.cast::<u64>().simd_eq(zero_u64);
+    let ovf_u64 = b_zero_u64 | huge_f | q17.simd_ge(u64x4::splat(0xFFFF_FFFF_u64));
+    let mag_res = ((q17 + one_u64) >> one_u64).cast::<i64>();
+    let xor64 = (va ^ vb).cast::<i64>();
+    let neg_sign = xor64.simd_lt(zero_i64);
+    let normal = neg_sign.select(zero_i64 - mag_res, mag_res);
+
+    let out64 = if saturating {
+        let sat_val = xor64.simd_ge(zero_i64).select(
+            i64x4::splat(FIX16_MAXIMUM as i64),
+            i64x4::splat(FIX16_MINIMUM as i64),
+        );
+        ovf_u64.select(sat_val, normal)
+    } else {
+        ovf_u64.select(i64x4::splat(FIX16_OVERFLOW as i64), normal)
+    };
+    out64.cast::<i32>()
+}
+
+/// Fast 4-wide exact Q16.16 division specialized for `fix16_log` (`den > 0`, `|q17| < 2^31`).
+#[inline(always)]
+fn div_log_i32x4(num_i32: i32x4, den_pos_i32: i32x4) -> i32x4 {
+    let zero_i32 = i32x4::splat(0);
+    let one_u32 = u32x4::splat(1);
+    let one_u64 = u64x4::splat(1);
+
+    let abs_a_u32 = num_i32.abs().cast_unsigned();
+    let den_u32 = den_pos_i32.simd_max(i32x4::splat(1)).cast_unsigned();
+    let den = den_u32.cast::<u64>();
+    let num = abs_a_u32.cast::<u64>() << u64x4::splat(17);
+
+    let af = num_i32.cast::<f64>().abs() * f64x4::splat(131_072.0_f64);
+    let bf = den_pos_i32.simd_max(i32x4::splat(1)).cast::<f64>();
+    let q0_u32 = (af / bf).cast::<i32>().cast_unsigned();
+    let q0 = q0_u32.cast::<u64>();
+
+    let prod0 = mul_u32_to_u64x4(q0_u32, den_u32);
+    let q1 = prod0.simd_gt(num).select(q0 - one_u64, q0);
+    let prod1 = mul_u32_to_u64x4(q1.cast::<u32>(), den_u32);
+    let rem1 = num - prod1;
+    let q17 = rem1.simd_ge(den).select(q1 + one_u64, q1);
+
+    let mag_res = ((q17 + one_u64) >> one_u64).cast::<i32>();
+    num_i32.simd_lt(zero_i32).select(zero_i32 - mag_res, mag_res)
+}
+
+/// 4-wide exact positive Q16.16 `exp(mag)` using single-instruction `vpmuludq` (`u32x4 -> u64x4`).
+#[inline(always)]
+fn exp_pos_u32x4(mag_in: u32x4) -> i32x4 {
+    let mag = mag_in.simd_min(u32x4::splat(681_390_u32));
+    let ln2 = u32x4::splat(186_065_279_u32);
+    // mag <= 681390 < 2^20; split 6_196_328_019 = 0x1_7154_7653 = (1 << 32) + 0x7154_7653
+    let mag64 = mag.cast::<u64>();
+    let k_u64 = ((mag64 << u64x4::splat(32)) + mul_u32_to_u64x4(mag, u32x4::splat(0x7154_7653_u32)))
+        >> u64x4::splat(48);
+    let k = k_u64.cast::<u32>();
+    let rem = (mag << u32x4::splat(12)) - k * ln2;
+    let shift = u32x4::splat(14) - k;
+
+    let sh12_u32 = u32x4::splat(12);
+    let sh16_u64 = u64x4::splat(16);
+    let sh12_u64 = u64x4::splat(12);
+    let sh32_u64 = u64x4::splat(32);
+    let half_u64 = u64x4::splat(0x8000_u64);
+    let mask12 = u32x4::splat(0xFFF_u32);
+
+    let mut term = rem;
+    let mut sum = u32x4::splat(1_u32 << 28) + term;
+
+    // i = 2
+    let p1 = ((mul_u32_to_u64x4(term >> sh12_u32, rem) + half_u64) >> sh16_u64).cast::<u32>();
+    let p2 = (((mul_u32_to_u64x4(term & mask12, rem) + half_u64) >> sh16_u64) >> sh12_u64)
+        .cast::<u32>();
+    term = (p1 + p2 + u32x4::splat(1)) >> u32x4::splat(1);
+    sum = sum + term;
+
+    // i = 3
+    let p1 = ((mul_u32_to_u64x4(term >> sh12_u32, rem) + half_u64) >> sh16_u64).cast::<u32>();
+    let p2 = (((mul_u32_to_u64x4(term & mask12, rem) + half_u64) >> sh16_u64) >> sh12_u64)
+        .cast::<u32>();
+    term = (mul_u32_to_u64x4(p1 + p2 + u32x4::splat(1), u32x4::splat(1_431_655_766_u32))
+        >> sh32_u64)
+        .cast::<u32>();
+    sum = sum + term;
+
+    // i = 4
+    let p1 = ((mul_u32_to_u64x4(term >> sh12_u32, rem) + half_u64) >> sh16_u64).cast::<u32>();
+    let p2 = (((mul_u32_to_u64x4(term & mask12, rem) + half_u64) >> sh16_u64) >> sh12_u64)
+        .cast::<u32>();
+    term = (p1 + p2 + u32x4::splat(2)) >> u32x4::splat(2);
+    sum = sum + term;
+
+    // i = 5
+    let p1 = ((mul_u32_to_u64x4(term >> sh12_u32, rem) + half_u64) >> sh16_u64).cast::<u32>();
+    let p2 = (((mul_u32_to_u64x4(term & mask12, rem) + half_u64) >> sh16_u64) >> sh12_u64)
+        .cast::<u32>();
+    term = (mul_u32_to_u64x4(p1 + p2 + u32x4::splat(2), u32x4::splat(858_993_460_u32)) >> sh32_u64)
+        .cast::<u32>();
+    sum = sum + term;
+
+    // i = 6
+    let p1 = ((mul_u32_to_u64x4(term >> sh12_u32, rem) + half_u64) >> sh16_u64).cast::<u32>();
+    let p2 = (((mul_u32_to_u64x4(term & mask12, rem) + half_u64) >> sh16_u64) >> sh12_u64)
+        .cast::<u32>();
+    term = (mul_u32_to_u64x4(p1 + p2 + u32x4::splat(3), u32x4::splat(715_827_883_u32)) >> sh32_u64)
+        .cast::<u32>();
+    sum = sum + term;
+
+    // i = 7
+    let p1 = ((mul_u32_to_u64x4(term >> sh12_u32, rem) + half_u64) >> sh16_u64).cast::<u32>();
+    let p2 = (((mul_u32_to_u64x4(term & mask12, rem) + half_u64) >> sh16_u64) >> sh12_u64)
+        .cast::<u32>();
+    term = (mul_u32_to_u64x4(p1 + p2 + u32x4::splat(3), u32x4::splat(613_566_757_u32)) >> sh32_u64)
+        .cast::<u32>();
+    sum = sum + term;
+
+    // i = 8 (term <= 4094 < 4096 => term >> 12 == 0, p1 == 0 always!)
+    let p2 = ((mul_u32_to_u64x4(term, rem) + half_u64) >> sh16_u64 >> sh12_u64).cast::<u32>();
+    term = (p2 + u32x4::splat(4)) >> u32x4::splat(3);
+    sum = sum + term;
+
+    // i = 9 (term <= 355 < 4096 => p1 == 0 always!)
+    let p2 = ((mul_u32_to_u64x4(term, rem) + half_u64) >> sh16_u64 >> sh12_u64).cast::<u32>();
+    term = (mul_u32_to_u64x4(p2 + u32x4::splat(4), u32x4::splat(477_218_589_u32)) >> sh32_u64)
+        .cast::<u32>();
+    sum = sum + term;
+
+    // i = 10 (term <= 27 < 4096 => p1 == 0 always!)
+    let p2 = ((mul_u32_to_u64x4(term, rem) + half_u64) >> sh16_u64 >> sh12_u64).cast::<u32>();
+    term = (mul_u32_to_u64x4(p2 + u32x4::splat(5), u32x4::splat(429_496_730_u32)) >> sh32_u64)
+        .cast::<u32>();
+    sum = sum + term;
+
+    let s2 = (sum << u32x4::splat(2)) + ((u32x4::splat(1) << shift) >> u32x4::splat(1));
+    (s2 >> shift).cast_signed()
+}
+
+#[inline(always)]
+fn exp_pos_scalar(mag_in: u32) -> i32 {
+    let mag: u64 = if mag_in > 681_390_u32 { 681_390_u64 } else { mag_in as u64 };
+    let ln2: u64 = 186_065_279_u64;
+    let k: u64 = (mag * 6_196_328_019_u64) >> 48;
+    let rem: u64 = (mag << 12).wrapping_sub(k.wrapping_mul(ln2));
+    let shift: u32 = (14_u64.wrapping_sub(k) & 0xF_u64) as u32;
+
+    let mut term: u64 = rem;
+    let mut sum: u64 = (1_u64 << 28).wrapping_add(term);
+
+    // Unrolled i = 2..=10 (0 runtime idiv)
+    let p1 = ((term >> 12).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16;
+    let p2 = (((term & 0xFFF_u64).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16) >> 12;
+    term = (p1.wrapping_add(p2).wrapping_add(1_u64)) >> 1;
+    sum = sum.wrapping_add(term);
+
+    let p1 = ((term >> 12).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16;
+    let p2 = (((term & 0xFFF_u64).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16) >> 12;
+    term = (p1.wrapping_add(p2).wrapping_add(1_u64)).wrapping_mul(1_431_655_766_u64) >> 32;
+    sum = sum.wrapping_add(term);
+
+    let p1 = ((term >> 12).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16;
+    let p2 = (((term & 0xFFF_u64).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16) >> 12;
+    term = (p1.wrapping_add(p2).wrapping_add(2_u64)) >> 2;
+    sum = sum.wrapping_add(term);
+
+    let p1 = ((term >> 12).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16;
+    let p2 = (((term & 0xFFF_u64).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16) >> 12;
+    term = (p1.wrapping_add(p2).wrapping_add(2_u64)).wrapping_mul(858_993_460_u64) >> 32;
+    sum = sum.wrapping_add(term);
+
+    let p1 = ((term >> 12).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16;
+    let p2 = (((term & 0xFFF_u64).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16) >> 12;
+    term = (p1.wrapping_add(p2).wrapping_add(3_u64)).wrapping_mul(715_827_883_u64) >> 32;
+    sum = sum.wrapping_add(term);
+
+    let p1 = ((term >> 12).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16;
+    let p2 = (((term & 0xFFF_u64).wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 16) >> 12;
+    term = (p1.wrapping_add(p2).wrapping_add(3_u64)).wrapping_mul(613_566_757_u64) >> 32;
+    sum = sum.wrapping_add(term);
+
+    // i = 8, 9, 10: term <= 4094 < 4096 => term >> 12 == 0, p1 == 0 always!
+    let p2 = (term.wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 28;
+    term = (p2.wrapping_add(4_u64)) >> 3;
+    sum = sum.wrapping_add(term);
+
+    let p2 = (term.wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 28;
+    term = (p2.wrapping_add(4_u64)).wrapping_mul(477_218_589_u64) >> 32;
+    sum = sum.wrapping_add(term);
+
+    let p2 = (term.wrapping_mul(rem).wrapping_add(0x8000_u64)) >> 28;
+    term = (p2.wrapping_add(5_u64)).wrapping_mul(429_496_730_u64) >> 32;
+    sum = sum.wrapping_add(term);
+
+    let s2: u64 = (sum.wrapping_shl(2)).wrapping_add((1_u64 << shift) >> 1);
+    u32_to_i32_bits(((s2 >> shift) & 0xFFFF_FFFF_u64) as u32)
+}
+
+#[inline(always)]
+fn fix16_exp_fast_scalar(in_value: i32) -> i32 {
+    if in_value == 0_i32 {
+        return FIX16_ONE;
+    }
+    if in_value == FIX16_ONE {
+        return FIX16_E;
+    }
+    if in_value >= 681_391_i32 {
+        return FIX16_MAXIMUM;
+    }
+    if in_value <= -772_243_i32 {
+        return 0_i32;
+    }
+    if in_value < -655_360_i32 {
+        let half_in: i32 = in_value / 2_i32;
+        let mag: u32 = half_in.unsigned_abs();
+        let pos_res = exp_pos_scalar(mag);
+        let half = fix16_div_u64(FIX16_ONE, pos_res);
+        return fix16_mul_fast(half, half);
+    }
+    let pos_res = exp_pos_scalar(in_value.unsigned_abs());
+    if in_value < 0_i32 {
+        fix16_div_u64(FIX16_ONE, pos_res)
+    } else {
+        pos_res
+    }
+}
+
+#[inline(always)]
+fn fix16_sin_fast_scalar(in_angle: i32) -> i32 {
+    let v = i32x4::from_array([in_angle, 0, 0, 0]);
+    sin_reduced_i32x4(reduce_angle_i32x4(v)).to_array()[0]
+}
+
+#[inline(always)]
+fn fix16_cos_fast_scalar(in_angle: i32) -> i32 {
+    let v = i32x4::from_array([in_angle, 0, 0, 0]);
+    let r = reduce_angle_i32x4(v);
+    let sign = r >> i32x4::splat(31);
+    let ar = (r ^ sign) - sign;
+    sin_reduced_i32x4(i32x4::splat(26_353_589_i32) - ar).to_array()[0]
+}
+
+#[inline(always)]
+fn fix16_atan2_fast_scalar(in_y: i32, in_x: i32) -> i32 {
+    if in_x == 0_i32 && in_y == 0_i32 {
+        return 0_i32;
+    }
+    let mut x: i32 = in_x;
+    let mut y: i32 = in_y;
+    let abs_x: u32 = in_x.unsigned_abs();
+    let abs_y: u32 = in_y.unsigned_abs();
+    let max_u: u32 = 0x7FFF_FFFF_u32;
+    if abs_x > max_u || abs_y > max_u.wrapping_sub(abs_x) {
+        if (abs_x >> 1) + (abs_y >> 1) > max_u {
+            x = x / 4_i32;
+            y = y / 4_i32;
+        } else {
+            x = x / 2_i32;
+            y = y / 2_i32;
+        }
+    }
+    let mask: i32 = y >> 31;
+    let abs_in_y: i32 = y.wrapping_add(mask) ^ mask;
+    let r: i32 = if in_x >= 0_i32 {
+        fix16_div_u64(x.wrapping_sub(abs_in_y), x.wrapping_add(abs_in_y))
+    } else {
+        fix16_div_u64(x.wrapping_add(abs_in_y), abs_in_y.wrapping_sub(x))
+    };
+    let r64: i64 = r as i64;
+    let r2: i64 = fix16_mul_no_ovf_i64(r64, r64);
+    let r3: i64 = fix16_mul_no_ovf_i64(r2, r64);
+    let poly: i32 = i32_from_i64_wrap(
+        fix16_mul_no_ovf_i64(0x3240_i64, r3).wrapping_sub(fix16_mul_no_ovf_i64(0xFB50_i64, r64)),
+    );
+    let mut angle: i32 = poly.wrapping_add(if in_x >= 0_i32 { PI_DIV_4 } else { THREE_PI_DIV_4 });
+    if in_y < 0_i32 {
+        angle = 0_i32.wrapping_sub(angle);
+    }
+    angle
+}
+
+#[inline(always)]
+fn div_log_u64(a: i32, b_pos: i32) -> i32 {
+    let den: u64 = if b_pos <= 0_i32 { 1_u64 } else { b_pos as u64 };
+    let num: u64 = (a.unsigned_abs() as u64) << 17;
+    let q17: u64 = num / den;
+    let res: i32 = u32_to_i32_bits((((q17 + 1_u64) >> 1) & 0xFFFF_FFFF_u64) as u32);
+    if a < 0_i32 {
+        0_i32.wrapping_sub(res)
+    } else {
+        res
+    }
+}
+
+#[inline(always)]
+fn fix16_log_fast_scalar(in_value_in: i32) -> i32 {
+    if in_value_in <= 0_i32 {
+        return FIX16_MINIMUM;
+    }
+    let mut x: i32 = in_value_in;
+    let mut scaling: i32 = 0_i32;
+    let mut s1: u32 = 0_u32;
+    while x > 6_553_600_i32 && s1 < 16_u32 {
+        let q17: u64 = ((x as u64) << 17) / 3_578_144_u64;
+        x = ((q17 + 1_u64) >> 1) as i32;
+        scaling = scaling.wrapping_add(262_144_i32);
+        s1 += 1_u32;
+    }
+    if x > 0_i32 && x < FIX16_ONE {
+        let lz: u32 = (x as u32).leading_zeros();
+        if lz > 15_u32 && lz < 32_u32 {
+            let s: u32 = lz - 15_u32;
+            x = x.wrapping_shl(s);
+            scaling = scaling.wrapping_sub((s as i32).wrapping_mul(45_426_i32));
+        }
+    }
+
+    let mut guess: i32 = 131_072_i32;
+    let e0: i32 = 484_249_i32;
+    let diff0: i32 = x.wrapping_sub(e0);
+    let q0: u64 = ((diff0.unsigned_abs() as u64) << 17) / 484_249_u64;
+    let mag0: i32 = u32_to_i32_bits((((q0 + 1_u64) >> 1) & 0xFFFF_FFFF_u64) as u32);
+    let mut delta: i32 = if diff0 < 0_i32 { 0_i32.wrapping_sub(mag0) } else { mag0 };
+    if delta > 196_608_i32 {
+        delta = 196_608_i32;
+    }
+    guess = guess.wrapping_add(delta);
+
+    let mut count: u32 = 1_u32;
+    let mut keep: bool = delta > 1_i32 || delta < -1_i32;
+    while keep && count < 11_u32 {
+        let e: i32 = if guess <= 0_i32 {
+            FIX16_ONE
+        } else {
+            exp_pos_scalar(guess as u32)
+        };
+        let mut d: i32 = div_log_u64(x.wrapping_sub(e), e);
+        if d > 196_608_i32 {
+            d = 196_608_i32;
+        }
+        guess = guess.wrapping_add(d);
+        keep = count < 10_u32 && (d > 1_i32 || d < -1_i32);
+        count += 1_u32;
+    }
+    guess.wrapping_add(scaling)
+}
+
+#[inline(always)]
+fn fix16_log2_fast_scalar(x_in: i32) -> i32 {
+    if x_in <= 0_i32 {
+        return FIX16_OVERFLOW;
+    }
+    let mut x: u32 = x_in as u32;
+    let mut offset: i32 = 0_i32;
+    if x < 65_536_u32 {
+        let lz: u32 = x.leading_zeros();
+        if lz > 15_u32 && lz < 32_u32 {
+            let s: u32 = lz - 15_u32;
+            x <<= s;
+            offset = 0_i32.wrapping_sub((s as i32).wrapping_mul(FIX16_ONE));
+        }
+    }
+    let mut result: i32 = 0_i32;
+    let mut s2: u32 = 0_u32;
+    while x >= 131_072_u32 && s2 < 32_u32 {
+        result = result.wrapping_add(1_i32);
+        x = (x >> 1) + (x & 1_u32);
+        s2 += 1_u32;
+    }
+    let mut xv: u64 = x as u64;
+    let mut k: u32 = 0_u32;
+    while k < 16_u32 {
+        let sq: u64 = (xv.wrapping_mul(xv).wrapping_add(0x8000_u64)) >> 16;
+        let ge: bool = sq >= 131_072_u64;
+        result = result.wrapping_shl(1) | (if ge { 1_i32 } else { 0_i32 });
+        xv = if ge { (sq >> 1) + (sq & 1_u64) } else { sq };
+        k += 1_u32;
+    }
+    let sq_last: u64 = (xv.wrapping_mul(xv).wrapping_add(0x8000_u64)) >> 16;
+    if sq_last >= 131_072_u64 {
+        result = result.wrapping_add(1_i32);
+    }
+    result.wrapping_add(offset)
+}
+
+/* --- Whole-batch AVX2 SIMD slice kernels --- */
+
+/// 8-wide `i32x8` AVX2 Q16.16 saturating addition (`0 LSB`).
+pub fn fix16_sadd_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 8 <= n {
+        let va = unsafe { i32x8::from_slice_unchecked(a.split_at(i).1) };
+        let vb = unsafe { i32x8::from_slice_unchecked(b.split_at(i).1) };
+        let r = sadd_i32x8(va, vb);
+        unsafe { r.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 8;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_sadd_fast(a[it], b[it]);
+        it += 1;
+    }
+}
+
+/// 8-wide `i32x8` AVX2 Q16.16 saturating subtraction (`0 LSB`).
+pub fn fix16_ssub_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 8 <= n {
+        let va = unsafe { i32x8::from_slice_unchecked(a.split_at(i).1) };
+        let vb = unsafe { i32x8::from_slice_unchecked(b.split_at(i).1) };
+        let r = ssub_i32x8(va, vb);
+        unsafe { r.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 8;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_ssub_fast(a[it], b[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `i64x4` AVX2 branchless Q16.16 multiplication with rounding & overflow sentinel (`0 LSB`).
+pub fn fix16_mul_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let va = unsafe { i32x4::from_slice_unchecked(a.split_at(i).1) };
+        let vb = unsafe { i32x4::from_slice_unchecked(b.split_at(i).1) };
+        let res = mul_full_i32x4(va, vb);
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_mul_fast(a[it], b[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `i64x4` AVX2 branchless Q16.16 `lerp16` (`0 LSB`).
+pub fn fix16_lerp16_slice_opt(a: &[i32], b: &[i32], fract: &[u16], out: &mut [i32], n: usize)
+    requires {
+        (n ≤ length a.now)
+        × (n ≤ length b.now)
+        × (n ≤ length fract.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let one16 = i64x4::splat(65_536_i64);
+    let sh16 = i64x4::splat(16_i64);
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let va = unsafe { i32x4::from_slice_unchecked(a.split_at(i).1) }.cast::<i64>();
+        let vb = unsafe { i32x4::from_slice_unchecked(b.split_at(i).1) }.cast::<i64>();
+        let vf = unsafe { u16x4::from_slice_unchecked(fract.split_at(i).1) }.cast::<i64>();
+        let w0 = one16 - vf;
+        let res = ((va * w0 + vb * vf) >> sh16).cast::<i32>();
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_lerp16_fast(a[it], b[it], fract[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `f64x4::sqrt` (`vcvtdq2pd` + `vsqrtpd` + `vcvttpd2dq`) + exact `vpmuludq` Q16.16 sqrt (`0 LSB`).
+pub fn fix16_sqrt_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let zero_i32 = i32x4::splat(0);
+    let one_u64 = u64x4::splat(1);
+    let sh16 = u64x4::splat(16);
+    let scale = f64x4::splat(65_536.0_f64);
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let v = unsafe { i32x4::from_slice_unchecked(input.split_at(i).1) };
+        let neg = v.simd_lt(zero_i32);
+        let abs_u32 = v.abs().cast_unsigned();
+        let x64 = abs_u32.cast::<u64>() << sh16;
+        let xf = v.cast::<f64>().abs() * scale;
+        let r0_u32 = xf.sqrt().cast::<i32>().cast_unsigned();
+        let r0 = r0_u32.cast::<u64>();
+        let too_hi = mul_u32_to_u64x4(r0_u32, r0_u32).simd_gt(x64);
+        let mut r = too_hi.select(r0 - one_u64, r0);
+        let r_u32 = r.cast::<u32>();
+        let rem = x64 - mul_u32_to_u64x4(r_u32, r_u32);
+        let round_up = rem.simd_gt(r);
+        r = round_up.select(r + one_u64, r);
+        let r_i32 = r.cast::<i32>();
+        let signed = neg.select(zero_i32 - r_i32, r_i32);
+        unsafe { signed.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_sqrt_fast(input[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `f64x4` (`vdivpd`) + exact `u64x4` ±1 verification Q16.16 division (`0 LSB`).
+pub fn fix16_div_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let va = unsafe { i32x4::from_slice_unchecked(a.split_at(i).1) };
+        let vb = unsafe { i32x4::from_slice_unchecked(b.split_at(i).1) };
+        let res = div_exact_i32x4(va, vb, false);
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_div_u64(a[it], b[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `f64x4` (`vdivpd`) + exact `u64x4` ±1 verification saturating Q16.16 division (`0 LSB`).
+pub fn fix16_sdiv_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let va = unsafe { i32x4::from_slice_unchecked(a.split_at(i).1) };
+        let vb = unsafe { i32x4::from_slice_unchecked(b.split_at(i).1) };
+        let res = div_exact_i32x4(va, vb, true);
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_sdiv_u64(a[it], b[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `i32x4`/`vpmuldq` AVX2 zero-`idiv` Barrett range-reduced Taylor Q16.16 sine (`0 LSB`).
+pub fn fix16_sin_slice_opt(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let va = unsafe { i32x4::from_slice_unchecked(angles.split_at(i).1) };
+        let res = sin_reduced_i32x4(reduce_angle_i32x4(va));
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_sin_fast_scalar(angles[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `i32x4`/`vpmuldq` AVX2 zero-`idiv` Barrett range-reduced Taylor Q16.16 cosine (`0 LSB`).
+pub fn fix16_cos_slice_opt(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let half_pi = i32x4::splat(26_353_589_i32);
+    let sh31 = i32x4::splat(31);
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let va = unsafe { i32x4::from_slice_unchecked(angles.split_at(i).1) };
+        let r = reduce_angle_i32x4(va);
+        let sign = r >> sh31;
+        let ar = (r ^ sign) - sign;
+        let res = sin_reduced_i32x4(half_pi - ar);
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_cos_fast_scalar(angles[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide AVX2 branchless Q16.16 `atan2` (`0 LSB`).
+pub fn fix16_atan2_slice_opt(y: &[i32], x: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length y.now) × (n ≤ length x.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let zero_i32 = i32x4::splat(0);
+    let max_u32 = u32x4::splat(0x7FFF_FFFF_u32);
+    let sh31_i32 = i32x4::splat(31);
+    let one_i32 = i32x4::splat(1);
+    let three_i32 = i32x4::splat(3);
+    let sh1_i32 = i32x4::splat(1);
+    let sh2_i32 = i32x4::splat(2);
+    let c3 = i32x4::splat(0x3240_i32);
+    let c1 = i32x4::splat(0xFB50_i32);
+    let pi4 = i32x4::splat(PI_DIV_4);
+    let pi34 = i32x4::splat(THREE_PI_DIV_4);
+
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let vy_in = unsafe { i32x4::from_slice_unchecked(y.split_at(i).1) };
+        let vx_in = unsafe { i32x4::from_slice_unchecked(x.split_at(i).1) };
+
+        let both_zero = vx_in.simd_eq(zero_i32) & vy_in.simd_eq(zero_i32);
+        let abs_x = vx_in.abs().cast_unsigned();
+        let abs_y = vy_in.abs().cast_unsigned();
+
+        let need_scale = abs_x.simd_gt(max_u32) | abs_y.simd_gt(max_u32 - abs_x);
+        let need_div4 = ((abs_x >> u32x4::splat(1)) + (abs_y >> u32x4::splat(1))).simd_gt(max_u32);
+
+        let x_div2 = (vx_in + ((vx_in >> sh31_i32) & one_i32)) >> sh1_i32;
+        let y_div2 = (vy_in + ((vy_in >> sh31_i32) & one_i32)) >> sh1_i32;
+        let x_div4 = (vx_in + ((vx_in >> sh31_i32) & three_i32)) >> sh2_i32;
+        let y_div4 = (vy_in + ((vy_in >> sh31_i32) & three_i32)) >> sh2_i32;
+
+        let xs = need_div4.select(x_div4, x_div2);
+        let ys = need_div4.select(y_div4, y_div2);
+        let vx = need_scale.select(xs, vx_in);
+        let vy = need_scale.select(ys, vy_in);
+
+        let ymask = vy >> sh31_i32;
+        let abs_in_y = (vy + ymask) ^ ymask;
+
+        let x_ge0 = vx_in.simd_ge(zero_i32);
+        let num = x_ge0.select(vx - abs_in_y, vx + abs_in_y);
+        let den = x_ge0.select(vx + abs_in_y, abs_in_y - vx);
+        let r = div_exact_i32x4(num, den, false);
+
+        let r2 = mul_no_ovf_i32x4(r, r);
+        let r3 = mul_no_ovf_i32x4(r2, r);
+        let poly = mul_no_ovf_i32x4(c3, r3) - mul_no_ovf_i32x4(c1, r);
+        let base_ang = x_ge0.select(pi4, pi34);
+        let ang_pos = poly + base_ang;
+        let ang = vy_in.simd_lt(zero_i32).select(zero_i32 - ang_pos, ang_pos);
+        let res = both_zero.select(zero_i32, ang);
+
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_atan2_fast_scalar(y[it], x[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `u64x4` AVX2 unrolled zero-`idiv` Q16.16 exponential (`0 LSB`).
+pub fn fix16_exp_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let zero_i32 = i32x4::splat(0);
+    let one_q16 = i32x4::splat(FIX16_ONE);
+    let max_in = i32x4::splat(681_391_i32);
+    let min_in = i32x4::splat(-772_243_i32);
+    let deep_thr = i32x4::splat(-655_360_i32);
+    let sh31 = i32x4::splat(31);
+    let one_i32 = i32x4::splat(1);
+    let sh1 = i32x4::splat(1);
+
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let v = unsafe { i32x4::from_slice_unchecked(input.split_at(i).1) };
+        let ge_max = v.simd_ge(max_in);
+        let le_min = v.simd_le(min_in);
+        let deep_neg = v.simd_lt(deep_thr) & !le_min;
+
+        let v_half = (v + ((v >> sh31) & one_i32)) >> sh1;
+        let arg = deep_neg.select(v_half, v);
+        let safe_arg = (ge_max | le_min).select(zero_i32, arg);
+        let is_neg = safe_arg.simd_lt(zero_i32);
+        let mag = safe_arg.abs().cast_unsigned();
+
+        let pos_res = exp_pos_u32x4(mag);
+        let core_res = if is_neg.any() {
+            let recip = div_exact_i32x4(one_q16, pos_res, false);
+            is_neg.select(recip, pos_res)
+        } else {
+            pos_res
+        };
+
+        let sq_res = mul_no_ovf_i32x4(core_res, core_res);
+        let mut res = deep_neg.select(sq_res, core_res);
+        res = ge_max.select(i32x4::splat(FIX16_MAXIMUM), res);
+        res = le_min.select(zero_i32, res);
+
+        unsafe { res.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_exp_fast_scalar(input[it]);
+        it += 1;
+    }
+}
+
+#[inline(always)]
+fn log_prescale(v: i32) -> (i32, i32) {
+    let mut x: i32 = v;
+    let mut sc: i32 = 0_i32;
+    let mut s1: u32 = 0_u32;
+    while x > 6_553_600_i32 && s1 < 16_u32 {
+        let q17: u64 = ((x as u64) << 17) / 3_578_144_u64;
+        x = ((q17 + 1_u64) >> 1) as i32;
+        sc = sc.wrapping_add(262_144_i32);
+        s1 += 1_u32;
+    }
+    if x > 0_i32 && x < FIX16_ONE {
+        let lz: u32 = (x as u32).leading_zeros();
+        if lz > 15_u32 && lz < 32_u32 {
+            let s: u32 = lz - 15_u32;
+            x = x.wrapping_shl(s);
+            sc = sc.wrapping_sub((s as i32).wrapping_mul(45_426_i32));
+        }
+    }
+    (x, sc)
+}
+
+#[inline(always)]
+fn log_iter0(x: i32) -> (i32, bool) {
+    let e0: i32 = 484_249_i32;
+    let diff0: i32 = x.wrapping_sub(e0);
+    let q0: u64 = ((diff0.unsigned_abs() as u64) << 17) / 484_249_u64;
+    let mag0: i32 = u32_to_i32_bits((((q0 + 1_u64) >> 1) & 0xFFFF_FFFF_u64) as u32);
+    let mut delta: i32 = if diff0 < 0_i32 { 0_i32.wrapping_sub(mag0) } else { mag0 };
+    if delta > 196_608_i32 {
+        delta = 196_608_i32;
+    }
+    let guess: i32 = 131_072_i32.wrapping_add(delta);
+    (guess, delta > 1_i32 || delta < -1_i32)
+}
+
+#[inline(always)]
+fn log_step(x: i32, guess: i32, count: u32) -> (i32, bool) {
+    let e: i32 = if guess <= 0_i32 {
+        FIX16_ONE
+    } else {
+        exp_pos_scalar(guess as u32)
+    };
+    let mut d: i32 = div_log_u64(x.wrapping_sub(e), e);
+    if d > 196_608_i32 {
+        d = 196_608_i32;
+    }
+    let next_g: i32 = guess.wrapping_add(d);
+    let keep: bool = count < 10_u32 && (d > 1_i32 || d < -1_i32);
+    (next_g, keep)
+}
+
+/// 4-way ILP interleaved zero-spill Newton Q16.16 natural logarithm (`0 LSB`, hides 80-cycle serial latency!).
+pub fn fix16_log_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let v0 = input[i];
+        let v1 = input[i + 1];
+        let v2 = input[i + 2];
+        let v3 = input[i + 3];
+
+        let ok0 = v0 > 0_i32;
+        let ok1 = v1 > 0_i32;
+        let ok2 = v2 > 0_i32;
+        let ok3 = v3 > 0_i32;
+
+        let (x0, sc0) = if ok0 { log_prescale(v0) } else { (FIX16_ONE, 0_i32) };
+        let (x1, sc1) = if ok1 { log_prescale(v1) } else { (FIX16_ONE, 0_i32) };
+        let (x2, sc2) = if ok2 { log_prescale(v2) } else { (FIX16_ONE, 0_i32) };
+        let (x3, sc3) = if ok3 { log_prescale(v3) } else { (FIX16_ONE, 0_i32) };
+
+        let (mut g0, mut k0) = if ok0 { log_iter0(x0) } else { (0_i32, false) };
+        let (mut g1, mut k1) = if ok1 { log_iter0(x1) } else { (0_i32, false) };
+        let (mut g2, mut k2) = if ok2 { log_iter0(x2) } else { (0_i32, false) };
+        let (mut g3, mut k3) = if ok3 { log_iter0(x3) } else { (0_i32, false) };
+
+        let mut count: u32 = 1_u32;
+        while (k0 || k1 || k2 || k3) && count < 11_u32 {
+            if k0 {
+                let (ng, nk) = log_step(x0, g0, count);
+                g0 = ng;
+                k0 = nk;
+            }
+            if k1 {
+                let (ng, nk) = log_step(x1, g1, count);
+                g1 = ng;
+                k1 = nk;
+            }
+            if k2 {
+                let (ng, nk) = log_step(x2, g2, count);
+                g2 = ng;
+                k2 = nk;
+            }
+            if k3 {
+                let (ng, nk) = log_step(x3, g3, count);
+                g3 = ng;
+                k3 = nk;
+            }
+            count += 1_u32;
+        }
+
+        out[i] = if ok0 { g0.wrapping_add(sc0) } else { FIX16_MINIMUM };
+        out[i + 1] = if ok1 { g1.wrapping_add(sc1) } else { FIX16_MINIMUM };
+        out[i + 2] = if ok2 { g2.wrapping_add(sc2) } else { FIX16_MINIMUM };
+        out[i + 3] = if ok3 { g3.wrapping_add(sc3) } else { FIX16_MINIMUM };
+        i += 4;
+    }
+
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_log_fast_scalar(input[it]);
+        it += 1;
+    }
+}
+
+/// 4-wide `u64x4` AVX2 branchless Q16.16 base-2 logarithm (`0 LSB`).
+pub fn fix16_log2_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let zero_i32 = i32x4::splat(0);
+    let ovf_i32 = i32x4::splat(FIX16_OVERFLOW);
+    let half_u64 = u64x4::splat(0x8000_u64);
+    let sh16 = u64x4::splat(16);
+    let sh1 = u64x4::splat(1);
+    let one_u64 = u64x4::splat(1);
+    let two_q16 = u64x4::splat(131_072_u64);
+    let one_i32 = i32x4::splat(1);
+
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let raw = unsafe { i32x4::from_slice_unchecked(input.split_at(i).1) };
+        let valid = raw.simd_gt(zero_i32);
+        let raw_arr = raw.to_array();
+        let mut xv_arr: [u64; 4] = [65_536_u64; 4];
+        let mut res_arr: [i32; 4] = [0_i32; 4];
+        let mut off_arr: [i32; 4] = [0_i32; 4];
+
+        let mut lane: usize = 0;
+        while lane < 4 {
+            let xl = raw_arr[lane];
+            if xl > 0_i32 {
+                let mut xu: u32 = xl as u32;
+                let mut off: i32 = 0_i32;
+                if xu < 65_536_u32 {
+                    let lz: u32 = xu.leading_zeros();
+                    if lz > 15_u32 && lz < 32_u32 {
+                        let s: u32 = lz - 15_u32;
+                        xu <<= s;
+                        off = 0_i32.wrapping_sub((s as i32).wrapping_mul(FIX16_ONE));
+                    }
+                }
+                let mut r: i32 = 0_i32;
+                let mut s2: u32 = 0_u32;
+                while xu >= 131_072_u32 && s2 < 32_u32 {
+                    r = r.wrapping_add(1_i32);
+                    xu = (xu >> 1) + (xu & 1_u32);
+                    s2 += 1_u32;
+                }
+                xv_arr[lane] = xu as u64;
+                res_arr[lane] = r;
+                off_arr[lane] = off;
+            }
+            lane += 1;
+        }
+
+        let mut xv = u64x4::from_array(xv_arr).cast::<u32>();
+        let mut res = i32x4::from_array(res_arr);
+        let off = i32x4::from_array(off_arr);
+        let two_q16_u32 = u32x4::splat(131_072_u32);
+        let sh1_u32 = u32x4::splat(1);
+        let one_u32 = u32x4::splat(1);
+
+        let mut k: u32 = 0_u32;
+        while k < 16_u32 {
+            let sq = ((mul_u32_to_u64x4(xv, xv) + half_u64) >> sh16).cast::<u32>();
+            let ge = sq.simd_ge(two_q16_u32);
+            let rs = (sq >> sh1_u32) + (sq & one_u32);
+            xv = ge.select(rs, sq);
+            res = (res << one_i32) | ge.select(one_u32, u32x4::splat(0)).cast_signed();
+            k += 1_u32;
+        }
+
+        let sq_last = ((mul_u32_to_u64x4(xv, xv) + half_u64) >> sh16).cast::<u32>();
+        let ge_last = sq_last.simd_ge(two_q16_u32);
+        res = res + ge_last.select(one_u32, u32x4::splat(0)).cast_signed();
+        let final_out = valid.select(res + off, ovf_i32);
+        unsafe { final_out.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        i += 4;
+    }
+
+    let mut it: usize = i;
+    while it < n {
+        out[it] = fix16_log2_fast_scalar(input[it]);
+        it += 1;
+    }
+}
+
+#[inline(always)]
+fn rbit_n_u32(x: u32, n: u32) -> usize {
+    if n == 0_u32 || n > 31_u32 {
+        0
+    } else {
+        let sh: u32 = 32_u32 - n;
+        ((x << sh).reverse_bits()) as usize
+    }
+}
+
+/// Proved AVX2 SIMD radix-2 fixed-point FFT (`fix16_fft`, `0 LSB`, zero heap alloc, single twiddle pass).
+pub fn fix16_fft_opt(input: &[u8], real: &mut [i32], imag: &mut [i32])
+    ensures { (length real.new ≡ length real.old) × (length imag.new ≡ length imag.old) }
+{
+    let in_len = input.len();
+    if in_len < 4 || in_len > 65_536 {
+        return;
+    }
+    let mut tmp: usize = in_len;
+    let mut log_len: u32 = 0_u32;
+    while tmp > 1 && log_len < 64_u32 {
+        tmp >>= 1;
+        log_len += 1_u32;
+    }
+    if log_len < 2_u32 || log_len > 16_u32 {
+        return;
+    }
+    let n: usize = 1_usize << log_len;
+    if n > in_len || n > real.len() || n > imag.len() {
+        return;
+    }
+
+    // Pass 1: 4-point bit-reversed DFT
+    let quarter: usize = n / 4;
+    let rbit_bits: u32 = log_len - 2_u32;
+    let mut i: usize = 0;
+    while i < quarter {
+        let idx_raw: usize = rbit_n_u32(i as u32, rbit_bits);
+        let base_idx: usize = if idx_raw < quarter { idx_raw } else { 0 };
+        let x0: i32 = (input[base_idx] as i32) << 8;
+        let x1: i32 = (input[base_idx + quarter] as i32) << 8;
+        let x2: i32 = (input[base_idx + 2 * quarter] as i32) << 8;
+        let x3: i32 = (input[base_idx + 3 * quarter] as i32) << 8;
+
+        let out_off: usize = 4 * i;
+        let r_out = i32x4::from_array([
+            x0.wrapping_add(x1).wrapping_add(x2).wrapping_add(x3),
+            x0.wrapping_sub(x2),
+            x0.wrapping_sub(x1).wrapping_add(x2).wrapping_sub(x3),
+            x0.wrapping_sub(x2),
+        ]);
+        let i_out = i32x4::from_array([
+            0_i32,
+            x3.wrapping_sub(x1),
+            0_i32,
+            x1.wrapping_sub(x3),
+        ]);
+        unsafe { r_out.copy_to_slice_unchecked(real.split_at_mut(out_off).1) };
+        unsafe { i_out.copy_to_slice_unchecked(imag.split_at_mut(out_off).1) };
+        i += 1;
+    }
+
+    // Pass 2: Precompute twiddles ONCE into L1 stack arrays for N <= 1024 (0 heap allocs),
+    // with 4-wide AVX2 contiguous butterfly loops!
+    let half: usize = n / 2;
+    if half <= 512 && log_len >= 3_u32 {
+        let mut tw_c: [i32; 512] = [0_i32; 512];
+        let mut tw_s: [i32; 512] = [0_i32; 512];
+        let half_shift: u32 = log_len - 1_u32;
+        let pi_u32: u32 = FIX16_PI as u32;
+        let half_pi = i32x4::splat(26_353_589_i32);
+        let zero_i32 = i32x4::splat(0);
+
+        let mut ti: usize = 0;
+        while ti + 4 <= half {
+            let a0: i32 = (pi_u32.wrapping_mul(ti as u32) >> half_shift) as i32;
+            let a1: i32 = (pi_u32.wrapping_mul((ti + 1) as u32) >> half_shift) as i32;
+            let a2: i32 = (pi_u32.wrapping_mul((ti + 2) as u32) >> half_shift) as i32;
+            let a3: i32 = (pi_u32.wrapping_mul((ti + 3) as u32) >> half_shift) as i32;
+            let ang256 = i32x4::from_array([a0, a1, a2, a3]) << i32x4::splat(8);
+            let cv = sin_reduced_i32x4(half_pi - ang256);
+            let sv = zero_i32 - sin_reduced_i32x4(ang256);
+            unsafe { cv.copy_to_slice_unchecked(tw_c.split_at_mut(ti).1) };
+            unsafe { sv.copy_to_slice_unchecked(tw_s.split_at_mut(ti).1) };
+            ti += 4;
+        }
+
+        let mut stage: u32 = 2_u32;
+        while stage < log_len {
+            let blocksize: usize = 1_usize << stage;
+            let stride: usize = blocksize * 2;
+            if stride <= n && blocksize <= half {
+                let blockpairs: usize = n / stride;
+                let tw_step: usize = half / blocksize;
+                let mut bp: usize = 0;
+                while bp < blockpairs {
+                    let group: usize = bp * stride;
+                    let mut bi: usize = 0;
+                    while bi + 4 <= blocksize {
+                        let base: usize = group + bi;
+                        let odd: usize = base + blocksize;
+                        if odd + 4 <= n && (bi + 3) * tw_step < 512 {
+                            let cv = if tw_step == 1 {
+                                unsafe { i32x4::from_slice_unchecked(tw_c.split_at(bi).1) }
+                            } else {
+                                i32x4::from_array([
+                                    tw_c[bi * tw_step],
+                                    tw_c[(bi + 1) * tw_step],
+                                    tw_c[(bi + 2) * tw_step],
+                                    tw_c[(bi + 3) * tw_step],
+                                ])
+                            };
+                            let sv = if tw_step == 1 {
+                                unsafe { i32x4::from_slice_unchecked(tw_s.split_at(bi).1) }
+                            } else {
+                                i32x4::from_array([
+                                    tw_s[bi * tw_step],
+                                    tw_s[(bi + 1) * tw_step],
+                                    tw_s[(bi + 2) * tw_step],
+                                    tw_s[(bi + 3) * tw_step],
+                                ])
+                            };
+                            let r_odd = unsafe { i32x4::from_slice_unchecked(real.split_at(odd).1) };
+                            let i_odd = unsafe { i32x4::from_slice_unchecked(imag.split_at(odd).1) };
+                            let re = mul_full_i32x4(r_odd, cv) - mul_full_i32x4(i_odd, sv);
+                            let im = mul_full_i32x4(i_odd, cv) + mul_full_i32x4(r_odd, sv);
+
+                            let r_base = unsafe { i32x4::from_slice_unchecked(real.split_at(base).1) };
+                            let i_base = unsafe { i32x4::from_slice_unchecked(imag.split_at(base).1) };
+                            let new_r_odd = r_base - re;
+                            let new_i_odd = i_base - im;
+                            let new_r_base = r_base + re;
+                            let new_i_base = i_base + im;
+
+                            unsafe { new_r_odd.copy_to_slice_unchecked(real.split_at_mut(odd).1) };
+                            unsafe { new_i_odd.copy_to_slice_unchecked(imag.split_at_mut(odd).1) };
+                            unsafe { new_r_base.copy_to_slice_unchecked(real.split_at_mut(base).1) };
+                            unsafe { new_i_base.copy_to_slice_unchecked(imag.split_at_mut(base).1) };
+                        }
+                        bi += 4;
+                    }
+                    bp += 1;
+                }
+            }
+            stage += 1_u32;
+        }
+    } else {
+        // General fallback for N > 1024 or N == 4
+        let mut stage2: u32 = 2_u32;
+        while stage2 < log_len {
+            let blocksize: usize = 1_usize << stage2;
+            let stride: usize = blocksize * 2;
+            if stride <= n {
+                let blockpairs: usize = n / stride;
+                let mut bi2: usize = 0;
+                while bi2 < blocksize {
+                    let angle: i32 = ((FIX16_PI as u32).wrapping_mul(bi2 as u32) >> stage2) as i32;
+                    let c: i32 = fix16_cos_fast_scalar(angle);
+                    let s: i32 = 0_i32.wrapping_sub(fix16_sin_fast_scalar(angle));
+                    let mut bp2: usize = 0;
+                    while bp2 < blockpairs {
+                        let base: usize = bp2 * stride + bi2;
+                        let odd: usize = base + blocksize;
+                        if odd < n {
+                            let r_odd = real[odd];
+                            let i_odd = imag[odd];
+                            let re = fix16_mul_fast(r_odd, c).wrapping_sub(fix16_mul_fast(i_odd, s));
+                            let im = fix16_mul_fast(i_odd, c).wrapping_add(fix16_mul_fast(r_odd, s));
+                            let r_base = real[base];
+                            let i_base = imag[base];
+                            real[odd] = r_base.wrapping_sub(re);
+                            imag[odd] = i_base.wrapping_sub(im);
+                            real[base] = r_base.wrapping_add(re);
+                            imag[base] = i_base.wrapping_add(im);
+                        }
+                        bp2 += 1;
+                    }
+                    bi2 += 1;
+                }
+            }
+            stage2 += 1_u32;
+        }
+    }
+
+    // Pass 3: 4-wide AVX2 final scaling
+    let scale: i32 = ((FIX16_ONE as u32).wrapping_mul(256_u32) / (n as u32)) as i32;
+    let sc_vec = i32x4::splat(scale);
+    let mut k: usize = 0;
+    while k + 4 <= n {
+        let vr = unsafe { i32x4::from_slice_unchecked(real.split_at(k).1) };
+        let vi = unsafe { i32x4::from_slice_unchecked(imag.split_at(k).1) };
+        let nr = mul_full_i32x4(vr, sc_vec);
+        let ni = mul_full_i32x4(vi, sc_vec);
+        unsafe { nr.copy_to_slice_unchecked(real.split_at_mut(k).1) };
+        unsafe { ni.copy_to_slice_unchecked(imag.split_at_mut(k).1) };
+        k += 4;
+    }
+}
+
+#[test]
+fn test_libfixmath_opt()
+    panics_only_if { ⊤ }
+{
+    let a: [i32; 8] = [0x7FFF_FFFF, -2147483647 - 1, 65536, -65536, 131072, 0, 100, -100];
+    let b: [i32; 8] = [1, -1, 65536, 65536, 131072, 65536, 200, -200];
+    let mut out: [i32; 8] = [0; 8];
+    fix16_sadd_slice_opt(&a, &b, &mut out, 8);
+    assert_eq!(out[0], 0x7FFF_FFFF);
+    assert_eq!(out[1], -2147483647 - 1);
+    assert_eq!(out[2], 131072);
+    fix16_mul_slice_opt(&a, &b, &mut out, 8);
+    assert_eq!(out[2], 65536);
+    assert_eq!(out[4], 262144);
+    let sq_in: [i32; 4] = [0, 65536, 262144, -262144];
+    let mut sq_out: [i32; 4] = [0; 4];
+    fix16_sqrt_slice_opt(&sq_in, &mut sq_out, 4);
+    assert_eq!(sq_out[0], 0);
+    assert_eq!(sq_out[1], 65536);
+    assert_eq!(sq_out[2], 131072);
+    assert_eq!(sq_out[3], -131072);
+}

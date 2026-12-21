@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "libfixmath_base",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "libfixmath_base_test",
+    crate = ":libfixmath_base",
+)

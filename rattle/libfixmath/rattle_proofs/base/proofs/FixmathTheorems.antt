@@ -1,0 +1,106 @@
+-- Mechanized Algebraic Theorems for `libfixmath` (Regime A Q16.16 fixed-point & FFT identities).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.libfixmath_base.specs use clamp_q16, q16_max, q16_min, sadd_q16, ssub_q16
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
+from std.Path use ◌≡◌
+
+-- 1. Q16.16 saturation lower bound: q16_min <= clamp_q16 x
+pub q16-clamp-lower : (x : ℤ) → q16_min ≤ℤ clamp_q16 x
+q16-clamp-lower x = grind
+
+-- 2. Q16.16 saturation upper bound: clamp_q16 x <= q16_max
+pub q16-clamp-upper : (x : ℤ) → clamp_q16 x ≤ℤ q16_max
+q16-clamp-upper x = grind
+
+-- 3. Q16.16 saturation exactness within range
+pub q16-clamp-in-range : (x : ℤ) → q16_min ≤ℤ x → x ≤ℤ q16_max → clamp_q16 x ≡ x
+q16-clamp-in-range x lo hi = grind
+
+-- 4. Q16.16 saturation idempotence: clamp_q16 (clamp_q16 x) == clamp_q16 x
+pub q16-clamp-idempotent : (x : ℤ) → clamp_q16 (clamp_q16 x) ≡ clamp_q16 x
+q16-clamp-idempotent x = grind
+
+-- 5. Q16.16 saturating add/sub stay in range
+pub q16-sadd-bounds : (a b : ℤ) → (q16_min ≤ℤ sadd_q16 a b) × (sadd_q16 a b ≤ℤ q16_max)
+q16-sadd-bounds a b = (q16-clamp-lower (a +ℤ b), q16-clamp-upper (a +ℤ b))
+
+pub q16-ssub-bounds : (a b : ℤ) → (q16_min ≤ℤ ssub_q16 a b) × (ssub_q16 a b ≤ℤ q16_max)
+q16-ssub-bounds a b = (q16-clamp-lower (a -ℤ b), q16-clamp-upper (a -ℤ b))
+
+-- 6. Integer multiplication monotonicity & distributivity over nonnegative weights
+pub z-mul-le-pos : (x y : ℤ) (k : ℕ) → x ≤ℤ y → x *ℤ pos k ≤ℤ y *ℤ pos k
+z-mul-le-pos x y zero h = grind
+z-mul-le-pos x y (suc n) h = grind (z-mul-le-pos x y n h)
+
+pub z-mul-add-pos : (x : ℤ) (m n : ℕ) → x *ℤ pos (m + n) ≡ x *ℤ pos m +ℤ x *ℤ pos n
+z-mul-add-pos x m zero = grind
+z-mul-add-pos x m (suc n) = grind (z-mul-add-pos x m n)
+
+-- 7. Lerp16 integer affine convexity bounds over Z:
+-- for lo <= a, b <= hi and f <= 65536:
+-- lo * 65536 <= a * (65536 - f) + b * f <= hi * 65536
+pub lerp16-convex-bounds-z :
+    (lo hi a b : ℤ) (f : ℕ)
+    → lo ≤ℤ a → a ≤ℤ hi → lo ≤ℤ b → b ≤ℤ hi → f ≤ 65536
+    → (lo *ℤ pos 65536 ≤ℤ a *ℤ pos (65536 - f) +ℤ b *ℤ pos f)
+      × (a *ℤ pos (65536 - f) +ℤ b *ℤ pos f ≤ℤ hi *ℤ pos 65536)
+lerp16-convex-bounds-z lo hi a b f la ah lb bh hf =
+    let hlo1 = z-mul-le-pos lo a (65536 - f) la in
+    let hlo2 = z-mul-le-pos lo b f lb in
+    let hhi1 = z-mul-le-pos a hi (65536 - f) ah in
+    let hhi2 = z-mul-le-pos b hi f bh in
+    let dlo = z-mul-add-pos lo (65536 - f) f in
+    let dhi = z-mul-add-pos hi (65536 - f) f in
+    (grind (hlo1, hlo2, dlo), grind (hhi1, hhi2, dhi))
+
+-- 8. Lerp16 affine convexity & endpoint identities over Q
+abbrev pub lerp_q : ℚ → ℚ → ℚ → ℚ
+lerp_q a b t = (𝟙 -ℚ t) *ℚ a +ℚ t *ℚ b
+
+pub lerp-endpoint-0 : (a b : ℚ) → lerp_q a b 𝟘 ≡ a
+lerp-endpoint-0 a b = ring (reify atom) unfold alike in tt
+
+pub lerp-endpoint-1 : (a b : ℚ) → lerp_q a b 𝟙 ≡ b
+lerp-endpoint-1 a b = ring (reify atom) unfold alike in tt
+
+pub lerp-constant : (a t : ℚ) → lerp_q a a t ≡ a
+lerp-constant a t = ring (reify atom) unfold alike in tt
+
+pub lerp-diff-form : (a b t : ℚ) → lerp_q a b t ≡ a +ℚ t *ℚ (b -ℚ a)
+lerp-diff-form a b t = ring (reify atom) unfold alike in tt
+
+pub lerp-symmetry : (a b t : ℚ) → lerp_q a b t ≡ lerp_q b a (𝟙 -ℚ t)
+lerp-symmetry a b t = ring (reify atom) unfold alike in tt
+
+-- 9. Radix-2 FFT butterfly Parseval energy identity over Q:
+-- |u + v*w|^2 + |u - v*w|^2 == 2 * (|u|^2 + |v|^2 * |w|^2)
+pub butterfly-parseval : (ur ui vr vi c s : ℚ) →
+    let tr = vr *ℚ c -ℚ vi *ℚ s in
+    let ti = vi *ℚ c +ℚ vr *ℚ s in
+    let p0r = ur +ℚ tr in
+    let p0i = ui +ℚ ti in
+    let p1r = ur -ℚ tr in
+    let p1i = ui -ℚ ti in
+    ((p0r *ℚ p0r +ℚ p0i *ℚ p0i) +ℚ (p1r *ℚ p1r +ℚ p1i *ℚ p1i))
+    ≡ (𝟙 +ℚ 𝟙) *ℚ ((ur *ℚ ur +ℚ ui *ℚ ui) +ℚ (vr *ℚ vr +ℚ vi *ℚ vi) *ℚ (c *ℚ c +ℚ s *ℚ s))
+butterfly-parseval ur ui vr vi c s = ring (reify atom) unfold alike in tt
+
+-- 10. 4-point real DFT Parseval energy identity over Q:
+-- |X0|^2 + |X1|^2 + |X2|^2 + |X3|^2 == 4 * (x0^2 + x1^2 + x2^2 + x3^2)
+pub dft4-parseval : (x0 x1 x2 x3 : ℚ) →
+    let r0 = (x0 +ℚ x1) +ℚ (x2 +ℚ x3) in
+    let r1 = x0 -ℚ x2 in
+    let i1 = x3 -ℚ x1 in
+    let r2 = (x0 -ℚ x1) +ℚ (x2 -ℚ x3) in
+    let r3 = x0 -ℚ x2 in
+    let i3 = x1 -ℚ x3 in
+    ((r0 *ℚ r0) +ℚ (r1 *ℚ r1 +ℚ i1 *ℚ i1) +ℚ (r2 *ℚ r2) +ℚ (r3 *ℚ r3 +ℚ i3 *ℚ i3))
+    ≡ ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙)) *ℚ ((x0 *ℚ x0 +ℚ x1 *ℚ x1) +ℚ (x2 *ℚ x2 +ℚ x3 *ℚ x3))
+dft4-parseval x0 x1 x2 x3 = ring (reify atom) unfold alike in tt
+
+-- 11. Butterfly linear sum/difference reconstruction identity over Q
+pub butterfly-reconstruct : (u t : ℚ) → ((u +ℚ t) +ℚ (u -ℚ t)) ≡ (𝟙 +ℚ 𝟙) *ℚ u
+butterfly-reconstruct u t = ring (reify atom) unfold alike in tt

@@ -1,0 +1,24 @@
+-- Exact Q16.16 fixed-point specifications for `libfixmath_base`.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated
+from RattleIntegers.Integer use floor_div, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from std.Path use ◌≡◌
+
+abbrev pub q16_min : ℤ
+q16_min = least 32
+
+abbrev pub q16_max : ℤ
+q16_max = greatest 32
+
+abbrev pub clamp_q16 : ℤ → ℤ
+clamp_q16 x = saturated 32 x
+
+abbrev pub sadd_q16 : ℤ → ℤ → ℤ
+sadd_q16 a b = clamp_q16 (a +ℤ b)
+
+abbrev pub ssub_q16 : ℤ → ℤ → ℤ
+ssub_q16 a b = clamp_q16 (a -ℤ b)
+
+abbrev pub lerp16_q16 : ℤ → ℤ → ℕ → ℤ
+lerp16_q16 a b f = floor_div (a *ℤ pos (65536 - f) +ℤ b *ℤ pos f) 65536

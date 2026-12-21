@@ -1,0 +1,16 @@
+-- Exact lane-level Q16.16 SIMD specifications for `libfixmath_opt`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Int use saturated
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.List use get_or
+from std.List use List
+
+abbrev pub lane_i32 : List ℤ → ℕ → ℤ
+lane_i32 xs l = get_or xs l (pos 0)
+
+abbrev pub sadd_q16 : ℤ → ℤ → ℤ
+sadd_q16 a b = saturated 32 (a +ℤ b)
+
+abbrev pub ssub_q16 : ℤ → ℤ → ℤ
+ssub_q16 a b = saturated 32 (a -ℤ b)

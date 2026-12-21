@@ -1,0 +1,188 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for proved `PetteriAimonen/libfixmath` Regime A (`0 LSB`) Q16.16 kernels.
+
+/* --- Baseline proved scalar kernels (`libfixmath_base`) --- */
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sadd_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_sadd_slice_base(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_ssub_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_ssub_slice_base(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_mul_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_mul_slice_base(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_lerp16_slice_base(
+    a: &[i32], b: &[i32], fract: &[u16], out: &mut [i32], n: usize,
+)
+    requires {
+        (n ≤ length a.now)
+        × (n ≤ length b.now)
+        × (n ≤ length fract.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_lerp16_slice_base(a, b, fract, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sqrt_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_sqrt_slice_base(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_div_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_div_slice_base(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sdiv_slice_base(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_sdiv_slice_base(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sin_slice_base(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_sin_slice_base(angles, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_cos_slice_base(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_cos_slice_base(angles, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_atan2_slice_base(y: &[i32], x: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length y.now) × (n ≤ length x.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_atan2_slice_base(y, x, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_exp_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_exp_slice_base(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_log_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_log_slice_base(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_log2_slice_base(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_base::fix16_log2_slice_base(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_fft_base(input: &[u8], real: &mut [i32], imag: &mut [i32])
+    ensures { (length real.new ≡ length real.old) × (length imag.new ≡ length imag.old) }
+{ libfixmath_base::fix16_fft_base(input, real, imag); }
+
+/* --- Optimized proved AVX2 SIMD kernels (`libfixmath_opt`) --- */
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sadd_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_sadd_slice_opt(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_ssub_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_ssub_slice_opt(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_mul_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_mul_slice_opt(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_lerp16_slice_opt(
+    a: &[i32], b: &[i32], fract: &[u16], out: &mut [i32], n: usize,
+)
+    requires {
+        (n ≤ length a.now)
+        × (n ≤ length b.now)
+        × (n ≤ length fract.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_lerp16_slice_opt(a, b, fract, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sqrt_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_sqrt_slice_opt(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_div_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_div_slice_opt(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sdiv_slice_opt(a: &[i32], b: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length a.now) × (n ≤ length b.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_sdiv_slice_opt(a, b, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_sin_slice_opt(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_sin_slice_opt(angles, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_cos_slice_opt(angles: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length angles.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_cos_slice_opt(angles, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_atan2_slice_opt(y: &[i32], x: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length y.now) × (n ≤ length x.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_atan2_slice_opt(y, x, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_exp_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_exp_slice_opt(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_log_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_log_slice_opt(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_log2_slice_opt(input: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length input.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{ libfixmath_opt::fix16_log2_slice_opt(input, out, n); }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn libfixmath_rattle_fft_opt(input: &[u8], real: &mut [i32], imag: &mut [i32])
+    ensures { (length real.new ≡ length real.old) × (length imag.new ≡ length imag.old) }
+{ libfixmath_opt::fix16_fft_opt(input, real, imag); }

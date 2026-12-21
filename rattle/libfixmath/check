@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+echo "=== 1. Zero-axiom check (prototypes/libfixmath/) ==="
+if grep -rnE '(^|[^[:alnum:]_])(axiom|postulate|sorry|admit|unproved)([^[:alnum:]_]|$)|proved[[:space:]]*=[[:space:]]*False' prototypes/libfixmath/; then
+  echo "FAIL: forbidden proof escape found" >&2
+  exit 1
+fi
+
+echo "=== 2. Bazel proofs & tests (--nocache_test_results) ==="
+(cd prototypes && bazel test //libfixmath/... --nocache_test_results && bazel build //libfixmath:liblibfixmath_rattle.so)
+
+echo "=== 3. Cargo formatting check ==="
+(cd dsp_flow/libfixmath/gedk_app && cargo fmt --check)
+
+echo "=== 4. Default zero-Rattle offline pure-Rust tests ==="
+(cd dsp_flow/libfixmath/gedk_app && cargo test --offline --release)
+
+echo "=== 5. Rattle-enabled parity across all LIBFIXMATH_RATTLE modes ==="
+for mode in rust base opt all; do
+  echo "--- LIBFIXMATH_RATTLE=$mode ---"
+  (cd dsp_flow/libfixmath/gedk_app && LIBFIXMATH_RATTLE="$mode" cargo test --offline --release --features rattle)
+done
+
+echo "=== 6. Snapshot intact check ==="
+test -f dsp_flow/libfixmath/gedk_app/orig_snapshot/dsp.rs
+
+echo "=== ALL LIBFIXMATH CHECKS PASSED ==="
